@@ -1,24 +1,32 @@
-"""Gives every guest one permanent ID, so nobody is counted twice.
+"""Gives every confirmed guest one permanent, anonymous ID (000001, 000002 ...).
 
-How a track (one person followed by ByteTrack inside one camera) becomes a
-person ID:
+ONE REAL PERSON = ONE PERSON RECORD PER EVENT. Camera track numbers (from
+ByteTrack, one camera only) are temporary and are never used as person IDs.
+No face recognition is used: matching is on body appearance (OSNet
+re-identification features, or colour histograms of the upper and lower
+body when OSNet isn't installed), plus where and when people were seen.
 
-1. Wait until the track has been seen for MIN_TRACK_FRAMES frames, or a face
-   is visible. This filters out flickering false detections.
-2. If a face is visible, compare it (ArcFace embedding, cosine similarity)
-   against every known face. A match above FACE_MATCH_THRESHOLD reuses that
-   person's ID.
-3. Otherwise compare the outfit embedding (OSNet) against known outfits. An
-   outfit match is only accepted when it cannot contradict a face: if this
-   track shows a face and the outfit-match person has known faces that did
-   not match, they are two different people (common at weddings, where
-   families wear matching outfits).
-4. Two people visible in the same camera at the same moment can never be the
-   same person, so their IDs are excluded from each other's matches.
-5. No match: a new ID (P-0001, P-0002, ...).
+How a camera track becomes a person:
 
-If a person first identified only by outfit later shows a face that strongly
-matches an older ID, the two IDs are merged and the guest count drops by one.
+1. Collect evidence. A track must be seen for MIN_TRACK_FRAMES frames over at
+   least MIN_TRACK_SECONDS, with at least MIN_TRACK_SAMPLES clean appearance
+   samples (not overlapped by someone else). Flickering false detections
+   never get that far. The decision uses the average of the samples, never
+   a single frame.
+2. Track continuity. If the same camera lost a person's track a moment ago
+   right where this new track starts (ByteTrack sometimes gives one person
+   a new number), the new track continues that person.
+3. Match. Compare against every confirmed guest. People visible at the same
+   moment in the same camera can't be the same person, so they're excluded.
+   - similarity >= REID_MATCH_THRESHOLD and clearly better than the next
+     guest: same person (re-entry, another camera, walking past again).
+   - similarity < REID_NEW_THRESHOLD: clearly nobody known, so a new guest
+     is confirmed and gets the next number.
+   - anything in between, or two guests equally close: UNCERTAIN. The track
+     is NOT counted. It keeps collecting evidence while visible; if still
+     uncertain when it leaves, it goes to the review queue (People page),
+     where a person decides.
+4. Duplicate IDs found later can be merged on the People page.
 """
 
 from __future__ import annotations
@@ -27,10 +35,13 @@ import threading
 from dataclasses import dataclass, field
 from typing import Iterable, Protocol
 
+import logging
+
 import numpy as np
 
-FACE = "face"
-OUTFIT = "outfit"
+log = logging.getLogger(__name__)
+
+BODY = "outfit"  # embedding kind stored in the database (name kept for old databases)
 
 
 def normalize(v: np.ndarray) -> np.ndarray:
@@ -39,20 +50,24 @@ def normalize(v: np.ndarray) -> np.ndarray:
     return v / n if n > 0 else v
 
 
+def format_person_id(seq: int) -> str:
+    return f"{seq:06d}"
+
+
 class IdentityStore(Protocol):
     """Persistence used by the resolver (see db.PostgresStore / MemoryStore)."""
 
     def create_person(self, camera_id: str, seen_at: float) -> str: ...
     def add_embedding(self, person_id: str, kind: str, vector: np.ndarray, camera_id: str) -> None: ...
-    def merge_persons(self, source: str, target: str) -> None: ...
     def load_embeddings(self) -> Iterable[tuple[str, str, np.ndarray]]: ...
     def load_merges(self) -> Iterable[tuple[str, str]]: ...
+    def load_persons(self) -> Iterable[str]: ...
 
 
 class Gallery:
-    """In-memory vector index for one embedding kind (fast for venue scale)."""
+    """In-memory vector index (fast enough for venue scale)."""
 
-    def __init__(self, max_per_person: int = 12, diversity: float = 0.93):
+    def __init__(self, max_per_person: int = 16, diversity: float = 0.95):
         self.max_per_person = max_per_person
         self.diversity = diversity
         self._vecs: list[np.ndarray] = []
@@ -71,6 +86,13 @@ class Gallery:
     def add(self, person_id: str, vec: np.ndarray) -> bool:
         """Add a vector unless it's a near-duplicate. Returns True if stored."""
         vec = normalize(vec)
+        if self._vecs and vec.shape != self._vecs[0].shape:
+            # Made by a different matcher (e.g. OSNet installed mid-event):
+            # vectors of two matchers can't be compared, so the newest wins.
+            keep = [i for i, v in enumerate(self._vecs) if v.shape == vec.shape]
+            self._vecs = [self._vecs[i] for i in keep]
+            self._owners = [self._owners[i] for i in keep]
+            self._matrix = None
         own = [v for v, o in zip(self._vecs, self._owners) if o == person_id]
         if own:
             if max(float(v @ vec) for v in own) >= self.diversity:
@@ -85,84 +107,127 @@ class Gallery:
     def relabel(self, source: str, target: str) -> None:
         self._owners = [target if o == source else o for o in self._owners]
 
-    def best(self, vec: np.ndarray, exclude: set[str] = frozenset()) -> tuple[str | None, float]:
-        """Best-matching person (max similarity over their vectors)."""
+    def remove(self, person_id: str) -> None:
+        keep = [i for i, o in enumerate(self._owners) if o != person_id]
+        self._vecs = [self._vecs[i] for i in keep]
+        self._owners = [self._owners[i] for i in keep]
+        self._matrix = None
+
+    def ranked(self, vec: np.ndarray, exclude: set[str] = frozenset()) -> list[tuple[str, float]]:
+        """Persons by best similarity (max over their vectors), best first."""
         if not self._vecs:
-            return None, -1.0
+            return []
         if self._matrix is None:
             self._matrix = np.stack(self._vecs)
+        if self._matrix.shape[1] != np.asarray(vec).size:
+            return []
         sims = self._matrix @ normalize(vec)
-        best_id, best_sim = None, -1.0
-        for i in np.argsort(-sims):
-            owner = self._owners[i]
+        best: dict[str, float] = {}
+        for owner, s in zip(self._owners, sims):
             if owner in exclude:
                 continue
-            best_id, best_sim = owner, float(sims[i])
-            break
-        return best_id, best_sim
+            if float(s) > best.get(owner, -2.0):
+                best[owner] = float(s)
+        return sorted(best.items(), key=lambda kv: -kv[1])
+
+    def best(self, vec: np.ndarray, exclude: set[str] = frozenset()) -> tuple[str | None, float]:
+        r = self.ranked(vec, exclude)
+        return r[0] if r else (None, -1.0)
 
     def best_for(self, vec: np.ndarray, person_id: str) -> float:
-        own = [v for v, o in zip(self._vecs, self._owners) if o == person_id]
+        v = normalize(vec)
+        own = [x for x, o in zip(self._vecs, self._owners) if o == person_id and x.shape == v.shape]
         if not own:
             return -1.0
-        v = normalize(vec)
         return max(float(o @ v) for o in own)
 
 
+Box = tuple[float, float, float, float]  # normalised x1, y1, x2, y2
+
+
 @dataclass
-class _Track:
+class TrackIdentity:
     camera_id: str
     track_id: int
-    frames: int = 0
+    first_seen: float = 0.0
     last_seen: float = 0.0
+    frames: int = 0
+    samples: list[np.ndarray] = field(default_factory=list)
     person_id: str | None = None
-    outfit: np.ndarray | None = None  # running mean
-    faces: list[np.ndarray] = field(default_factory=list)
-    visible: set[int] | None = None  # track IDs in the current frame
-    # How the guest ID was decided, for the activity feed (set once, then
-    # read and cleared by the caller with IdentityResolver.pop_decision).
+    # tentative (collecting evidence) -> resolved (has a person) | uncertain
+    state: str = "tentative"
+    candidate: str | None = None       # closest guest while uncertain
+    similarity: float | None = None
+    second_similarity: float | None = None
+    method: str | None = None          # appearance | continuity
+    first_box: Box | None = None
+    last_box: Box | None = None
+    visible: set[int] | None = None    # track IDs in the current frame
+    # Decision since the caller last asked (see pop_decision).
     decision: dict | None = None
+
+    def embedding(self) -> np.ndarray | None:
+        if not self.samples:
+            return None
+        return normalize(np.mean(np.stack(self.samples), axis=0))
+
+
+def _center(b: Box) -> tuple[float, float]:
+    return ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
 
 
 class IdentityResolver:
     def __init__(
         self,
         store: IdentityStore,
-        face_threshold: float = 0.42,
-        outfit_threshold: float = 0.80,
-        min_track_frames: int = 8,
-        merge_margin: float = 0.10,
+        match_threshold: float = 0.78,
+        new_threshold: float = 0.62,
+        min_track_frames: int = 10,
+        min_track_seconds: float = 1.0,
+        min_samples: int = 3,
+        ambiguity_margin: float = 0.03,
+        continuity_seconds: float = 3.0,
+        continuity_distance: float = 0.15,
         track_timeout: float = 5.0,
-        uncertain_margin: float = 0.08,
+        max_samples: int = 12,
     ):
+        if new_threshold > match_threshold:
+            raise ValueError("REID_NEW_THRESHOLD must not be above REID_MATCH_THRESHOLD")
         self.store = store
-        self.face_threshold = face_threshold
-        self.outfit_threshold = outfit_threshold
+        self.match_threshold = match_threshold
+        self.new_threshold = new_threshold
         self.min_track_frames = min_track_frames
-        self.merge_margin = merge_margin
-        self.uncertain_margin = uncertain_margin
+        self.min_track_seconds = min_track_seconds
+        self.min_samples = min_samples
+        self.ambiguity_margin = ambiguity_margin
+        self.continuity_seconds = continuity_seconds
+        self.continuity_distance = continuity_distance
         self.track_timeout = track_timeout
-        self.faces = Gallery()
-        self.outfits = Gallery()
-        self._tracks: dict[tuple[str, int], _Track] = {}
+        self.max_samples = max_samples
+        self.gallery = Gallery()
+        self._tracks: dict[tuple[str, int], TrackIdentity] = {}
         self._alias: dict[str, str] = {}
         self._persons: set[str] = set()
         self._lock = threading.RLock()
-        # Called as on_merge(source, target) after two IDs are merged.
-        self.on_merge = None
         self._restore()
 
     # -- restore after restart / power cut -----------------------------------
     def _restore(self) -> None:
         for source, target in self.store.load_merges():
             self._alias[source] = target
+        for pid in self.store.load_persons():
+            self._persons.add(self.resolve_alias(pid))
         for person_id, kind, vec in self.store.load_embeddings():
+            if kind != BODY:
+                continue  # old face vectors are not used
             pid = self.resolve_alias(person_id)
-            (self.faces if kind == FACE else self.outfits).add(pid, vec)
-            self._persons.add(pid)
+            if pid in self._persons:
+                self.gallery.add(pid, vec)
 
     def resolve_alias(self, person_id: str) -> str:
-        while person_id in self._alias:
+        seen = set()
+        while person_id in self._alias and person_id not in seen:
+            seen.add(person_id)
             person_id = self._alias[person_id]
         return person_id
 
@@ -170,105 +235,83 @@ class IdentityResolver:
     def unique_count(self) -> int:
         return len(self._persons)
 
+    def persons(self) -> set[str]:
+        return set(self._persons)
+
+    # -- changes made on the People page (merge, delete, review) -----------------
+    def apply_changes(self, embeddings=(), merges=(), active: set[str] | None = None) -> None:
+        with self._lock:
+            for source, target in merges:
+                if self._alias.get(source) == target:
+                    continue
+                self._alias[source] = target
+                self.gallery.relabel(source, target)
+                self._persons.discard(source)
+                if target not in self._persons and (active is None or target in active):
+                    self._persons.add(target)
+                for t in self._tracks.values():
+                    if t.person_id == source:
+                        t.person_id = target
+            if active is not None:
+                for pid in self._persons - active:
+                    self.gallery.remove(pid)
+                    for t in self._tracks.values():
+                        if t.person_id == pid:
+                            t.person_id, t.state = None, "tentative"
+                self._persons = (self._persons & active) | {p for p in active if p not in self._alias}
+            for pid, vec in embeddings:
+                pid = self.resolve_alias(pid)
+                if pid in self._persons:
+                    self.gallery.add(pid, vec)
+
     # -- main entry point ------------------------------------------------------
     def observe(
         self,
         camera_id: str,
         track_id: int,
         now: float,
-        face: np.ndarray | None = None,
-        outfit: np.ndarray | None = None,
+        appearance: np.ndarray | None = None,
         visible: set[int] | None = None,
+        box: Box | None = None,
     ) -> str | None:
-        """Feed one observation of a track. Returns its person ID once known.
+        """Feed one observation of a track. Returns its person ID once confirmed.
 
-        `visible` is the set of all track IDs in the same camera frame; those
-        people can't be this person.
+        `appearance` is a body re-ID vector from a clean crop (None when the
+        person was overlapped or too small this frame). `visible` is the set
+        of all track IDs in the same camera frame; `box` is normalised.
         """
         with self._lock:
             key = (camera_id, track_id)
             tr = self._tracks.get(key)
             if tr is None:
-                tr = self._tracks[key] = _Track(camera_id, track_id)
+                tr = self._tracks[key] = TrackIdentity(camera_id, track_id, first_seen=now, first_box=box)
             tr.frames += 1
             tr.last_seen = now
             tr.visible = visible
-            if outfit is not None:
-                o = normalize(outfit)
-                tr.outfit = o if tr.outfit is None else normalize(0.8 * tr.outfit + 0.2 * o)
-            if face is not None:
-                tr.faces.append(normalize(face))
-                tr.faces = tr.faces[-5:]
+            if box is not None:
+                tr.last_box = box
+            if appearance is not None:
+                tr.samples.append(normalize(appearance))
+                if len(tr.samples) > self.max_samples:
+                    # Keep the first sample (a different viewpoint) and the newest ones.
+                    tr.samples = tr.samples[:1] + tr.samples[-(self.max_samples - 1):]
 
-            if tr.person_id is None:
-                if tr.frames < self.min_track_frames and face is None:
-                    return None
-                if tr.outfit is None and not tr.faces:
-                    return None
-                tr.person_id = self._assign(tr, now)
-            else:
-                tr.person_id = self.resolve_alias(tr.person_id)
-                self._refine(tr)
+            if tr.state == "resolved":
+                tr.person_id = self.resolve_alias(tr.person_id) if tr.person_id else None
+                if tr.person_id is None:  # person was deleted on the People page
+                    tr.state = "tentative"
+                else:
+                    if appearance is not None and tr.person_id in self._persons:
+                        self._remember(tr.person_id, normalize(appearance), tr.camera_id)
+                    return tr.person_id
+
+            if not self._ready(tr):
+                return None
+            self._decide(tr, now)
             return tr.person_id
 
-    def end_stale_tracks(self, now: float) -> None:
-        with self._lock:
-            for key in [k for k, t in self._tracks.items() if now - t.last_seen > self.track_timeout]:
-                del self._tracks[key]
-
-    # -- internals ---------------------------------------------------------------
-    def _busy_persons(self, tr: _Track) -> set[str]:
-        """IDs of other people currently visible in the same camera."""
-        def co_visible(t: _Track) -> bool:
-            if tr.visible is not None:
-                return t.track_id in tr.visible
-            return tr.last_seen - t.last_seen < 1.0
-
-        return {
-            t.person_id
-            for t in self._tracks.values()
-            if t is not tr and t.camera_id == tr.camera_id and t.person_id and co_visible(t)
-        }
-
-    def _assign(self, tr: _Track, now: float) -> str:
-        exclude = self._busy_persons(tr)
-        match: str | None = None
-        method, similarity = None, None
-        near: tuple[str, str, float] | None = None  # closest non-match (kind, id, sim)
-        face = tr.faces[-1] if tr.faces else None
-
-        if face is not None:
-            pid, sim = self.faces.best(face, exclude)
-            if pid and sim >= self.face_threshold:
-                match, method, similarity = pid, "face", sim
-            elif pid and sim >= self.face_threshold - self.uncertain_margin:
-                near = ("face", pid, sim)
-
-        if match is None and tr.outfit is not None:
-            pid, sim = self.outfits.best(tr.outfit, exclude)
-            if pid and sim >= self.outfit_threshold:
-                # A face that didn't match a person with known faces = different person.
-                contradicts = face is not None and self.faces.has(pid)
-                if not contradicts:
-                    match, method, similarity = pid, "outfit", sim
-                elif near is None:
-                    near = ("outfit", pid, sim)
-            elif pid and sim >= self.outfit_threshold - self.uncertain_margin and near is None:
-                near = ("outfit", pid, sim)
-
-        if match is None:
-            match = self.store.create_person(tr.camera_id, now)
-            self._persons.add(match)
-            tr.decision = {"result": "new", "person_id": match}
-            if near:
-                # Close to an existing guest but below the threshold: counted as
-                # new, flagged so a person can review it.
-                tr.decision.update(result="uncertain", method=near[0], candidate=near[1], similarity=round(near[2], 3))
-        else:
-            tr.decision = {"result": "matched", "person_id": match, "method": method, "similarity": round(float(similarity), 3)}
-
-        self._remember(match, tr)
-        return match
+    def track(self, camera_id: str, track_id: int) -> TrackIdentity | None:
+        return self._tracks.get((camera_id, track_id))
 
     def pop_decision(self, camera_id: str, track_id: int) -> dict | None:
         """The identity decision made for this track since the last call, if any."""
@@ -278,48 +321,130 @@ class IdentityResolver:
         d, tr.decision = tr.decision, None
         return d
 
-    def _refine(self, tr: _Track) -> None:
-        pid = tr.person_id
-        assert pid is not None
-        if tr.faces:
-            face = tr.faces[-1]
-            own = self.faces.best_for(face, pid)
-            if own < self.face_threshold:
-                # Face doesn't match this person's known faces (or they had none).
-                other, sim = self.faces.best(face, exclude={pid} | self._busy_persons(tr))
-                if other and sim >= self.face_threshold + self.merge_margin and own < 0:
-                    # Outfit-only ID turned out to be someone we already know.
-                    self._merge(pid, other)
-                    tr.person_id = self.resolve_alias(pid)
-                    tr.decision = {"result": "merged", "person_id": tr.person_id, "merged_from": pid, "method": "face", "similarity": round(float(sim), 3)}
-                    pid = tr.person_id
-        self._remember(pid, tr)
+    def end_stale_tracks(self, now: float) -> list[TrackIdentity]:
+        """Forget tracks not seen for track_timeout seconds; returns them."""
+        with self._lock:
+            ended = [k for k, t in self._tracks.items() if now - t.last_seen > self.track_timeout]
+            return [self._tracks.pop(k) for k in ended]
 
-    def _remember(self, pid: str, tr: _Track) -> None:
-        if tr.faces and self.faces.add(pid, tr.faces[-1]):
-            self.store.add_embedding(pid, FACE, tr.faces[-1], tr.camera_id)
-        if tr.outfit is not None and self.outfits.add(pid, tr.outfit):
-            self.store.add_embedding(pid, OUTFIT, tr.outfit, tr.camera_id)
+    # -- internals ---------------------------------------------------------------
+    def _ready(self, tr: TrackIdentity) -> bool:
+        return (
+            tr.frames >= self.min_track_frames
+            and tr.last_seen - tr.first_seen >= self.min_track_seconds
+            and len(tr.samples) >= self.min_samples
+        )
 
-    def _merge(self, source: str, target: str) -> None:
-        # Keep the older ID (lower number) so photos and history stay put.
-        if source < target:
-            source, target = target, source
-        self._alias[source] = target
-        self.faces.relabel(source, target)
-        self.outfits.relabel(source, target)
-        self._persons.discard(source)
-        self._persons.add(target)
+    def _busy_persons(self, tr: TrackIdentity) -> set[str]:
+        """IDs of other people visible in the same camera at the same moment."""
+        def co_visible(t: TrackIdentity) -> bool:
+            if tr.visible is not None:
+                return t.track_id in tr.visible
+            return abs(tr.last_seen - t.last_seen) < 0.5
+
+        return {
+            t.person_id
+            for t in self._tracks.values()
+            if t is not tr and t.camera_id == tr.camera_id and t.person_id and co_visible(t)
+        }
+
+    def _claimed_by_neighbour(self, tr: TrackIdentity, mine: str, other: str) -> bool:
+        """Two look-alike people in the same frame (e.g. two dark suits), both
+        still undecided: if another person in this frame is clearly `other`
+        and looks more like `other` than like `mine`, the two can't both be
+        the same guest, so the consistent answer is this track = `mine`."""
         for t in self._tracks.values():
-            if t.person_id == source:
-                t.person_id = target
-        self.store.merge_persons(source, target)
-        if self.on_merge:
-            self.on_merge(source, target)
+            if t is tr or t.camera_id != tr.camera_id or t.person_id or not self._ready(t):
+                continue
+            if tr.visible is not None and t.track_id not in tr.visible:
+                continue
+            if tr.visible is None and abs(tr.last_seen - t.last_seen) >= 0.5:
+                continue
+            emb = t.embedding()
+            if emb is None:
+                continue
+            ranked = self.gallery.ranked(emb, self._busy_persons(t))
+            if ranked and ranked[0][0] == other and ranked[0][1] >= self.match_threshold:
+                if self.gallery.best_for(emb, mine) < ranked[0][1]:
+                    return True
+        return False
+
+    def _continuity_candidate(self, tr: TrackIdentity, busy: set[str]) -> str | None:
+        """A person whose track in this camera ended just before, where this one began."""
+        if tr.first_box is None:
+            return None
+        best, best_d = None, self.continuity_distance
+        for t in self._tracks.values():
+            if t is tr or t.camera_id != tr.camera_id or t.state != "resolved" or not t.person_id:
+                continue
+            if t.person_id in busy or (tr.visible is not None and t.track_id in tr.visible):
+                continue
+            gap = tr.first_seen - t.last_seen
+            if not (0 <= gap <= self.continuity_seconds) or t.last_box is None:
+                continue
+            (ax, ay), (bx, by) = _center(t.last_box), _center(tr.first_box)
+            d = ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+            if d < best_d:
+                best, best_d = t.person_id, d
+        return best
+
+    def _decide(self, tr: TrackIdentity, now: float) -> None:
+        emb = tr.embedding()
+        assert emb is not None
+        busy = self._busy_persons(tr)
+        ranked = self.gallery.ranked(emb, busy)
+        best, sim = ranked[0] if ranked else (None, -1.0)
+        second = ranked[1][1] if len(ranked) > 1 else None
+        tr.candidate, tr.similarity, tr.second_similarity = best, (sim if best else None), second
+
+        cont = self._continuity_candidate(tr, busy)
+        if cont is not None and self.gallery.best_for(emb, cont) >= self.new_threshold:
+            # Same camera, same spot, a moment later, and not clearly a different person.
+            self._resolve(tr, cont, "matched", "continuity", self.gallery.best_for(emb, cont))
+            return
+
+        clear_winner = second is None or second < sim - self.ambiguity_margin
+        if not clear_winner and best is not None and sim >= self.match_threshold:
+            rest = [(p, v) for p, v in ranked[1:] if v >= sim - self.ambiguity_margin]
+            if all(self._claimed_by_neighbour(tr, best, p) for p, _ in rest):
+                clear_winner = True
+        if best is not None and sim >= self.match_threshold and clear_winner:
+            self._resolve(tr, best, "matched", "appearance", sim)
+        elif best is None or sim < self.new_threshold:
+            pid = self.store.create_person(tr.camera_id, tr.first_seen)
+            self._persons.add(pid)
+            self._resolve(tr, pid, "new", "appearance", sim if best else None)
+        elif tr.state != "uncertain":
+            log.info("%s track %s uncertain: closest %s %.3f, next %s, others in frame %s", tr.camera_id, tr.track_id, best, sim,
+                     None if second is None else round(second, 3),
+                     [(t.track_id, t.person_id or t.state, len(t.samples)) for t in self._tracks.values()
+                      if t is not tr and t.camera_id == tr.camera_id and tr.visible is not None and t.track_id in tr.visible])
+            tr.state = "uncertain"
+            tr.decision = {
+                "result": "uncertain", "person_id": None, "candidate": best, "method": "appearance",
+                "similarity": round(sim, 3), "second_similarity": None if second is None else round(second, 3),
+            }
+
+    def _resolve(self, tr: TrackIdentity, pid: str, result: str, method: str, sim: float | None) -> None:
+        was_uncertain = tr.state == "uncertain"
+        tr.person_id, tr.state, tr.method = pid, "resolved", method
+        tr.similarity = None if sim is None else float(sim)
+        tr.decision = {
+            "result": result, "person_id": pid, "method": method,
+            "similarity": None if sim is None else round(float(sim), 3),
+            "second_similarity": None if tr.second_similarity is None else round(tr.second_similarity, 3),
+            "was_uncertain": was_uncertain,
+        }
+        for s in tr.samples:
+            self._remember(pid, s, tr.camera_id)
+
+    def _remember(self, pid: str, vec: np.ndarray, camera_id: str) -> None:
+        if self.gallery.add(pid, vec):
+            self.store.add_embedding(pid, BODY, vec, camera_id)
 
 
 class MemoryStore:
-    """Non-persistent store, for tests and --no-db dry runs."""
+    """Non-persistent store, for tests and --dry-run."""
 
     def __init__(self):
         self.seq = 0
@@ -329,7 +454,7 @@ class MemoryStore:
 
     def create_person(self, camera_id: str, seen_at: float) -> str:
         self.seq += 1
-        pid = f"P-{self.seq:04d}"
+        pid = format_person_id(self.seq)
         self.persons[pid] = {"camera": camera_id, "first_seen": seen_at}
         return pid
 
@@ -344,3 +469,7 @@ class MemoryStore:
 
     def load_merges(self):
         return list(self.merges)
+
+    def load_persons(self):
+        merged = {s for s, _ in self.merges}
+        return [p for p in self.persons if p not in merged]

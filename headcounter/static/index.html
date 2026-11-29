@@ -11,31 +11,65 @@
   <aside class="sidebar">
     <div class="brand"><span class="logo">◉</span><span>Headcounter</span></div>
     <nav id="nav">
-      <a href="#dashboard" data-page="dashboard">Dashboard</a>
+      <a href="#event" data-page="event">Current Event</a>
+      <a href="#people" data-page="people">People</a>
       <a href="#cameras" data-page="cameras">Cameras</a>
-      <a href="#guests" data-page="guests">Guest Directory</a>
-      <a href="#logs" data-page="logs">Detection Logs</a>
-      <a href="#analytics" data-page="analytics">Analytics</a>
       <a href="#settings" data-page="settings">Settings</a>
+      <div class="nav-sep">More</div>
+      <a href="#logs" data-page="logs" class="sub">Detection Logs</a>
+      <a href="#analytics" data-page="analytics" class="sub">Analytics</a>
     </nav>
     <div class="side-foot"><span class="dot" id="proc-dot"></span><span id="proc-text">Camera processor: checking…</span></div>
   </aside>
 
   <main class="content">
-    <!-- Dashboard (unchanged numbers: from the database / Redis) -->
-    <section class="page" id="page-dashboard">
+    <!-- Current Event: the main dashboard -->
+    <section class="page" id="page-event">
       <header class="page-head">
-        <h1 id="event">Headcounter</h1>
-        <span class="muted" id="updated">connecting…</span>
+        <div>
+          <h1 id="event">Current event</h1>
+          <span class="muted" id="updated">connecting…</span>
+        </div>
+        <span class="event-status" id="event-status">Checking…</span>
       </header>
       <section class="stats">
-        <div class="card primary"><div class="muted">Unique guests (for catering)</div><div class="big" id="unique">–</div></div>
-        <div class="card"><div class="muted">Inside right now</div><div class="big" id="inside">–</div></div>
-        <div class="card"><div class="muted">Entries</div><div class="big" id="in">–</div></div>
-        <div class="card"><div class="muted">Exits</div><div class="big" id="out">–</div></div>
+        <div class="card primary"><div class="muted">Unique guests (confirmed people)</div><div class="big" id="unique">–</div><div class="muted">One per real person, however often they're seen</div></div>
+        <div class="card"><div class="muted">Currently inside</div><div class="big" id="inside">–</div></div>
+        <div class="card"><div class="muted">Confirmed entries</div><div class="big" id="in">–</div></div>
+        <div class="card"><div class="muted">Confirmed exits</div><div class="big" id="out">–</div></div>
+        <div class="card"><div class="muted">Cameras connected</div><div class="big" id="cams-connected">–</div></div>
+        <a class="card review-card" href="#people/review"><div class="muted">Needs review (not counted)</div><div class="big" id="pending">–</div></a>
       </section>
-      <h2>Cameras</h2><div class="cams" id="cams"></div>
-      <h2>Zones</h2><div class="cams" id="zones"><span class="muted">No zones yet</span></div>
+      <p class="muted tech-note">Total detections: <b id="detections">–</b>. These are raw person boxes found in camera frames, for technical monitoring only; they are not a guest count.</p>
+      <div class="two">
+        <div class="card"><h2 class="card-title">Live detection activity</h2><ol id="event-activity" class="activity-list light"></ol></div>
+        <div class="card"><h2 class="card-title">Cameras</h2><div class="cams" id="cams"><span class="muted">No cameras yet</span></div>
+          <h2 class="card-title" style="margin-top:16px">Zones (different guests seen)</h2><div class="cams" id="zones"><span class="muted">No zones yet</span></div></div>
+      </div>
+    </section>
+
+    <!-- People: one folder per confirmed guest (real folders on the server) -->
+    <section class="page" id="page-people" hidden>
+      <header class="page-head">
+        <nav class="crumbs" id="crumbs" aria-label="Folder"></nav>
+        <div class="toolbar" id="people-tools">
+          <input type="search" id="people-search" placeholder="Find person ID, e.g. 000012" aria-label="Find person ID">
+          <select id="people-sort" aria-label="Sort">
+            <option value="id:asc">Sort: Person ID</option>
+            <option value="first:asc">Sort: First detected</option>
+            <option value="last:desc">Sort: Last detected</option>
+          </select>
+          <div class="seg" role="group" aria-label="View">
+            <button type="button" id="pv-grid" class="active">Folders</button>
+            <button type="button" id="pv-list">List</button>
+          </div>
+          <a class="btn" id="review-btn" href="#people/review">Needs review (0)</a>
+        </div>
+      </header>
+      <div id="people-summary" class="people-summary"></div>
+      <div id="people-root"></div>
+      <div id="person-view" hidden></div>
+      <div id="review-view" hidden></div>
     </section>
 
     <!-- Cameras: live CCTV monitoring -->
@@ -55,7 +89,7 @@
       <div class="legend muted">
         <b>Detections</b> = person boxes found in frames ·
         <b>Camera tracks</b> = one per person while they stay in one camera's view (ByteTrack, camera-local) ·
-        <b>Guests</b> = permanent guest IDs from face/outfit re-identification
+        <b>Guests</b> = permanent person IDs (000001…) from body-appearance re-identification, given only once a person is confirmed
       </div>
       <div class="cctv-body">
         <div id="cam-grid" class="cam-grid"></div>
@@ -67,15 +101,6 @@
           <ol id="activity-list" class="activity-list"></ol>
         </aside>
       </div>
-    </section>
-
-    <!-- Guest Directory (the guest list that used to be on the dashboard) -->
-    <section class="page" id="page-guests" hidden>
-      <header class="page-head">
-        <h1>Guest Directory <span class="muted" id="ptotal"></span></h1>
-        <input type="search" id="guest-search" placeholder="Find guest ID, e.g. P-0012">
-      </header>
-      <div class="grid" id="people"></div>
     </section>
 
     <!-- Detection Logs -->

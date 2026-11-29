@@ -75,20 +75,24 @@ Walk in front of the camera and check, on the Cameras page:
 - A box follows you labelled `PERSON #12 | 91%`: the **camera track**
   number and how sure the AI is that it's a person. The number stays the
   same while you stay in view; leave and come back and you get a new one.
-- After a moment a second line appears, e.g. `GUEST P-0001 · new`: your
-  permanent **guest ID** from face/outfit recognition. Walk out and back in:
-  the track number changes, but it says `GUEST P-0001 · matched`.
+- First the second line says `confirming…` (about a second: one frame is
+  never enough). Then it shows `GUEST 000001 · new guest`: your permanent,
+  anonymous **guest ID**, recognised from body and clothing (no face
+  recognition). Walk out and back in: the track number changes, but it
+  says `GUEST 000001 · recognised`.
+- If it isn't sure, it says `UNCERTAIN · not counted` and the case goes to
+  the review queue on the **People** page (see 7).
 - **Live activity** on the right lists, with time, camera and confidence:
-  new person detected, new guest / matched guest / uncertain match, entered
-  zone, crossed the entry line, person left the view, camera connected.
+  new person detected, new guest / recognised guest / uncertain (sent to
+  review), entered zone, entry/exit confirmed or ignored, person left the view, camera connected.
 - Under the video: **Detections** (boxes found, all frames), **Active
   tracks** (people in view now), **Guests seen** (different guest IDs on
-  this camera), **Uncertain** (close calls counted as new guests), AI fps.
+  this camera), **Uncertain** (close calls waiting for review), AI fps.
 - Unplug the camera's network cable: within a few seconds it shows
   **OFFLINE** and "Camera disconnected". Plug it back in: it reconnects by
   itself and logs "Camera reconnected".
 - **Grid / Single** switch views, **Full screen** fills the screen,
-  **AI boxes** hides the boxes. **Dashboard** still shows the guest count,
+  **AI boxes** hides the boxes. **Current Event** shows the guest count,
   **Detection Logs** keeps every event, **Analytics** shows totals.
 
 `.\hc logs` shows what the processor is doing (Ctrl+C stops watching).
@@ -106,10 +110,25 @@ In the PowerShell window in `C:\headcounter`:
 It prints a new password (user name `admin`) and restarts Headcounter.
 To choose your own: `.\hc reset-password MyNewPassword`.
 
-### 7. Find the photos
+### 7. People folders and the review queue
 
-`C:\headcounter\data\photos\<event name>\` with one folder per person
-(`P-0001`, `P-0002`, ...), each holding one photo per camera.
+Open **People** in the sidebar. It works like a file manager: one folder per
+confirmed guest (`000001`, `000002`, ...), with the total at the top.
+
+- Search by number, sort by ID, first seen or last seen, switch grid/list.
+- Open a folder: the photos (one per camera, only that person), first and
+  last seen, cameras, status (Inside / Exited / Unknown) and entries.
+  **People** in the path at the top goes back.
+- **Merge into…** if one guest got two folders (keeps the lower number);
+  **Delete** if a folder isn't a real guest (click twice). Both update the
+  count, the database and the folders on disk.
+- **Review** lists uncertain matches (not counted). For each: **Same as
+  000012**, **Same as another ID**, **New person**, or **Not a person**.
+
+The same folders are on disk at
+`C:\headcounter\data\events\<event name>\People\000001\` with
+`person_000001_<camera>.jpg` and `metadata.json`. Unconfirmed detections
+never get a folder.
 
 ### Quick test with a phone video (no camera needed)
 
@@ -126,8 +145,8 @@ To choose your own: `.\hc reset-password MyNewPassword`.
    It prints each entry/exit and ends with
    `final: unique guests=… inside=… in=… out=…`.
    (A message saying `hall.mp4` was not found is fine.)
-4. See it at **http://localhost:8000/?event=phone-test** and the photos in
-   `C:\headcounter\data\photos\phone-test\`.
+4. See it at **http://localhost:8000/?event=phone-test** and the folders in
+   `C:\headcounter\data\events\phone-test\People\`.
 5. Compare with your notes: unique guests = number of different people;
    in/out = doorway crossings; one folder per person, one person per photo.
 
@@ -155,9 +174,13 @@ says `CPUExecutionProvider`, update the AMD driver and run
 ## If the counts are off
 
 Settings are in `.env` (open with Notepad; run `hc restart` after a change):
-- **Same person got two IDs** → lower `FACE_MATCH_THRESHOLD` (0.42 → 0.38)
-  or `OUTFIT_MATCH_THRESHOLD` (0.80 → 0.75).
-- **Two people got one ID** → raise them.
+- **Same person got two folders** → merge them on the People page; if it
+  keeps happening, lower `REID_MATCH_THRESHOLD` a little (OSNet default
+  0.70 → 0.66; colour fallback 0.88 → 0.85).
+- **Two people got one folder** → raise `REID_MATCH_THRESHOLD` and
+  `REID_NEW_THRESHOLD` a little. More cases will go to review instead.
+- **Too many reviews** → install OSNet and its weights (see README >
+  Models); the colour fallback is much less sure about similar outfits.
 - **Entries not counted** → on the Cameras page, **Edit** the entrance
   camera and **Set entry line** again where people's feet cross the doorway
   (for the video test, edit the `line` in `cameras.replay.yaml`:

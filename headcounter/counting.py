@@ -1,12 +1,24 @@
-"""Gate-line counting and zone tests.
+"""Entry/exit counting and zone tests.
 
 A gate camera has a virtual line across the doorway. Each tracked person's
-foot point (bottom-centre of their box) is followed; when it moves from one
-side of the line to the other, that is an IN or an OUT crossing.
+foot point (bottom-centre of their box) is followed. A crossing is only
+reported when the foot point has been clearly on one side (outside a dead
+band around the line) for CROSSING_CONFIRM_FRAMES frames in a row, then
+clearly on the other side for as many frames. Box jitter near the line, or
+a box that briefly shrinks when legs are hidden, can't produce a crossing.
 
-People inside now = total IN - total OUT. The *unique guest* number for the
-caterer comes from distinct person IDs instead (see identity.py), so someone
-who walks in and out five times is still one guest.
+Crossings are then applied per PERSON (PersonBook), not per camera track:
+* a crossing by a track that is never confirmed as a person stays
+  "unresolved" and is not counted;
+* the same person crossing the same way again within the debounce time is
+  "ignored" (one walk-through = one entry);
+* each person has a status: inside, exited or unknown. "Currently inside"
+  is the number of confirmed people whose status is inside. Being seen on
+  an inside (roaming) camera also means inside. Just appearing on the gate
+  camera is never treated as entering.
+
+The unique guest number comes from distinct confirmed person IDs (see
+identity.py), so someone who walks in and out five times is one guest.
 """
 
 from __future__ import annotations
@@ -44,21 +56,24 @@ def zone_for(p: Point, zones: dict[str, list[Point]]) -> str | None:
 
 @dataclass
 class _TrackState:
-    side: int = 0  # -1 outside, +1 inside, 0 unknown / on the line
+    side: int = 0          # confirmed side: -1 outside, +1 inside, 0 not yet known
+    candidate: int = 0     # side seen in the latest frames
+    streak: int = 0        # how many frames in a row on `candidate`
     last_seen: float = 0.0
 
 
 @dataclass
 class LineCounter:
-    """Counts crossings of one line. Coordinates are normalised (0..1)."""
+    """Detects line crossings per track. Coordinates are normalised (0..1)."""
 
     a: Point
     b: Point
     in_side: str = "right"
     # Ignore jitter: the foot point must be this far (normalised) from the line.
-    dead_band: float = 0.02
+    dead_band: float = 0.04
+    confirm_frames: int = 3
     forget_after: float = 10.0
-    count_in: int = 0
+    count_in: int = 0      # raw track crossings (technical; not the entries count)
     count_out: int = 0
     _tracks: dict[int, _TrackState] = field(default_factory=dict)
 
@@ -76,18 +91,105 @@ class LineCounter:
         s = self._signed(foot)
         st = self._tracks.setdefault(track_id, _TrackState())
         st.last_seen = now
-        event = None
-        if s != 0:
-            if st.side == -1 and s == 1:
-                self.count_in += 1
-                event = "in"
-            elif st.side == 1 and s == -1:
-                self.count_out += 1
-                event = "out"
-            st.side = s
-        return event
+        if s == 0:
+            return None  # on the line: wait
+        if s == st.candidate:
+            st.streak += 1
+        else:
+            st.candidate, st.streak = s, 1
+        if st.streak < self.confirm_frames or s == st.side:
+            return None
+        previous, st.side = st.side, s
+        if previous == -1 and s == 1:
+            self.count_in += 1
+            return "in"
+        if previous == 1 and s == -1:
+            self.count_out += 1
+            return "out"
+        return None  # first confirmed side of this track: no crossing yet
 
     def prune(self, now: float) -> None:
         stale = [t for t, st in self._tracks.items() if now - st.last_seen > self.forget_after]
         for t in stale:
             del self._tracks[t]
+
+
+@dataclass
+class PersonState:
+    status: str = "unknown"        # inside | exited | unknown
+    entries: int = 0
+    exits: int = 0
+    last_crossing: dict = field(default_factory=dict)  # direction -> time
+
+
+class PersonBook:
+    """In/out status of each confirmed person, and the confirmed totals."""
+
+    def __init__(self, debounce_seconds: float = 20.0):
+        self.debounce = debounce_seconds
+        self.people: dict[str, PersonState] = {}
+
+    def restore(self, rows) -> None:
+        """rows of (person_id, status, entries, exits)."""
+        for pid, status, entries, exits in rows:
+            st = self.get(pid)  # keep debounce times of people already known
+            st.status, st.entries, st.exits = status or "unknown", int(entries or 0), int(exits or 0)
+
+    def get(self, pid: str) -> PersonState:
+        return self.people.setdefault(pid, PersonState())
+
+    def crossing(self, pid: str, direction: str, now: float) -> str:
+        """Apply a crossing. Returns "confirmed" or "ignored"."""
+        st = self.get(pid)
+        # A repeat of the person's last confirmed move (a second track of the
+        # same walk, or two gate cameras seeing one walk) is ignored. A move
+        # the other way in between makes it a real new crossing.
+        prev = max(st.last_crossing.items(), key=lambda kv: kv[1], default=None)
+        if prev is not None and prev[0] == direction and now - prev[1] < self.debounce:
+            return "ignored"
+        st.last_crossing[direction] = now
+        if direction == "in":
+            st.entries += 1
+            st.status = "inside"
+        else:
+            st.exits += 1
+            st.status = "exited"
+        return "confirmed"
+
+    def seen_inside(self, pid: str, now: float) -> bool:
+        """Seen on an inside camera. Returns True if the status changed."""
+        st = self.get(pid)
+        if st.status == "inside":
+            return False
+        # Just walked out through the gate: an inside camera may still see
+        # them for a moment; don't flip back to inside straight away.
+        out = st.last_crossing.get("out")
+        if st.status == "exited" and out is not None and now - out < self.debounce:
+            return False
+        st.status = "inside"
+        return True
+
+    def merge(self, source: str, target: str) -> None:
+        s = self.people.pop(source, None)
+        if s is None:
+            return
+        t = self.get(target)
+        t.entries += s.entries
+        t.exits += s.exits
+        if t.status == "unknown":
+            t.status = s.status
+
+    def remove(self, pid: str) -> None:
+        self.people.pop(pid, None)
+
+    @property
+    def inside(self) -> int:
+        return sum(1 for p in self.people.values() if p.status == "inside")
+
+    @property
+    def entries(self) -> int:
+        return sum(p.entries for p in self.people.values())
+
+    @property
+    def exits(self) -> int:
+        return sum(p.exits for p in self.people.values())

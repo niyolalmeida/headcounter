@@ -1,10 +1,11 @@
 """Keeps the single best photo of each person from each camera.
 
-Layout on disk:  <PHOTO_ROOT>/<event>/<person_id>/<camera_id>.jpg
+Layout on disk (see storage.py):
+    <EVENTS_ROOT>/<event>/People/000001/person_000001_<camera>.jpg
 
-* One folder per person, holding only that person's photos.
+* One folder per confirmed person, holding only that person's photos.
 * One photo per camera. A newer crop replaces it only if it scores higher
-  (sharper, bigger, more frontal face) by PHOTO_REPLACE_MARGIN.
+  (sharper, bigger, whole body in the picture) by PHOTO_REPLACE_MARGIN.
 * A crop is skipped when another person's box overlaps it noticeably, so a
   photo never shows two guests.
 * Files are written to a temp file and atomically renamed, so a power cut
@@ -13,8 +14,6 @@ Layout on disk:  <PHOTO_ROOT>/<event>/<person_id>/<camera_id>.jpg
 
 from __future__ import annotations
 
-import os
-import shutil
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,13 +49,18 @@ def crop(image: np.ndarray, box: Box, pad: float = 0.04) -> np.ndarray:
     return image[y1:y2, x1:x2].copy()
 
 
-def quality_score(img: np.ndarray, face_frontal: float | None) -> float:
-    """0..~1. Sharpness and size matter; a clear frontal face matters most."""
+def quality_score(img: np.ndarray, whole_body: bool = True) -> float:
+    """0..~1: sharp, big, and the whole person inside the picture."""
     h = img.shape[0]
     sharp = min(1.0, sharpness(img) / 300.0)
     size = min(1.0, h / 480.0)
-    face = 0.0 if face_frontal is None else max(0.0, min(1.0, face_frontal))
-    return round(0.30 * sharp + 0.20 * size + 0.50 * face, 4)
+    return round(0.45 * sharp + 0.35 * size + (0.20 if whole_body else 0.0), 4)
+
+
+def touches_edge(box: Box, width: int, height: int, margin: float = 0.01) -> bool:
+    """True if the box is cut off by the edge of the picture."""
+    mx, my = width * margin, height * margin
+    return box[0] <= mx or box[1] <= my or box[2] >= width - mx or box[3] >= height - my
 
 
 @dataclass
@@ -72,14 +76,12 @@ class PhotoResult:
 class BestShotKeeper:
     def __init__(
         self,
-        root: str | Path,
-        event_slug: str,
+        storage,
         min_height_px: int = 160,
         replace_margin: float = 0.05,
         max_overlap: float = 0.15,
     ):
-        self.root = Path(root)
-        self.event_slug = event_slug
+        self.storage = storage  # storage.EventStorage
         self.min_height_px = min_height_px
         self.replace_margin = replace_margin
         self.max_overlap = max_overlap
@@ -87,23 +89,15 @@ class BestShotKeeper:
         self._lock = threading.Lock()
 
     def path_for(self, person_id: str, camera_id: str) -> Path:
-        return self.root / self.event_slug / person_id / f"{camera_id}.jpg"
+        return self.storage.photo_path(person_id, camera_id)
 
     def load_scores(self, rows) -> None:
         """Restore best scores after a restart: rows of (person, camera, score)."""
         for person_id, camera_id, score in rows:
             self._scores[(person_id, camera_id)] = float(score)
 
-    def consider(
-        self,
-        person_id: str,
-        camera_id: str,
-        image: np.ndarray,
-        box: Box,
-        other_boxes: list[Box],
-        face_frontal: float | None = None,
-    ) -> PhotoResult | None:
-        """Save this crop if it's the best so far. Returns what was saved."""
+    def candidate(self, image: np.ndarray, box: Box, other_boxes: list[Box]) -> tuple[np.ndarray, float] | None:
+        """A usable crop of only this person and its score, or None."""
         if box[3] - box[1] < self.min_height_px:
             return None
         if any(overlap_fraction(box, o) > self.max_overlap for o in other_boxes):
@@ -111,7 +105,15 @@ class BestShotKeeper:
         img = crop(image, box)
         if img.size == 0:
             return None
-        score = quality_score(img, face_frontal)
+        h, w = image.shape[:2]
+        return img, quality_score(img, not touches_edge(box, w, h))
+
+    def consider(self, person_id: str, camera_id: str, image: np.ndarray, box: Box, other_boxes: list[Box]) -> PhotoResult | None:
+        """Save this crop if it's the best so far. Returns what was saved."""
+        c = self.candidate(image, box, other_boxes)
+        return self.save(person_id, camera_id, *c) if c else None
+
+    def save(self, person_id: str, camera_id: str, img: np.ndarray, score: float) -> PhotoResult | None:
         key = (person_id, camera_id)
         with self._lock:
             if score < self._scores.get(key, -1.0) + self.replace_margin:
@@ -121,25 +123,10 @@ class BestShotKeeper:
         write_jpeg_atomic(path, img)
         return PhotoResult(person_id, camera_id, str(path), score, img.shape[1], img.shape[0])
 
-    def merge(self, source: str, target: str) -> list[PhotoResult]:
-        """Move the better photos of `source` into `target`'s folder after an ID merge."""
-        moved: list[PhotoResult] = []
-        src_dir = self.root / self.event_slug / source
-        if not src_dir.exists():
-            return moved
+    def forget(self, person_id: str, camera_id: str | None = None) -> None:
         with self._lock:
-            for f in sorted(src_dir.glob("*.jpg")):
-                cam = f.stem
-                s_score = self._scores.pop((source, cam), 0.0)
-                t_score = self._scores.get((target, cam), -1.0)
-                dest = self.path_for(target, cam)
-                if s_score > t_score:
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(f, dest)
-                    self._scores[(target, cam)] = s_score
-                    moved.append(PhotoResult(target, cam, str(dest), s_score, 0, 0))
-            shutil.rmtree(src_dir, ignore_errors=True)
-        return moved
+            for key in [k for k in self._scores if k[0] == person_id and (camera_id is None or k[1] == camera_id)]:
+                del self._scores[key]
 
 
 def write_jpeg_atomic(path: Path, img: np.ndarray, quality: int = 92) -> None:
@@ -149,9 +136,6 @@ def write_jpeg_atomic(path: Path, img: np.ndarray, quality: int = 92) -> None:
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise IOError("JPEG encode failed")
-    tmp = path.with_suffix(".jpg.tmp")
-    with open(tmp, "wb") as fh:
-        fh.write(buf.tobytes())
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    from .storage import write_bytes_atomic
+
+    write_bytes_atomic(path, buf.tobytes())

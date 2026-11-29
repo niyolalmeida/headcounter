@@ -100,6 +100,8 @@ def live_snapshot(slug: str) -> dict:
         "total_in": row[1],
         "total_out": row[2],
         "unique_guests": row[3],
+        "total_detections": detail.get("total_detections"),
+        "pending_review": detail.get("pending_review", 0),
         "updated_at": float(row[4]),
         "cameras": detail.get("cameras", {}),
         "source": "database",
@@ -120,47 +122,6 @@ def index(_: str = Depends(require_login)):
 @app.get("/api/live")
 def api_live(event: str = Query(default=None), _: str = Depends(require_login)):
     return live_snapshot(event or settings.event_slug)
-
-
-@app.get("/api/persons")
-def api_persons(
-    event: str = Query(default=None),
-    limit: int = Query(default=200, le=1000),
-    offset: int = 0,
-    _: str = Depends(require_login),
-):
-    slug = event or settings.event_slug
-    eid = event_id(slug)
-    if eid is None:
-        return {"persons": [], "total": 0}
-    rows = db().execute(
-        """SELECT p.id, p.first_seen, p.last_seen, p.first_camera,
-                  COALESCE(json_agg(json_build_object('camera', ph.camera_id, 'score', ph.score))
-                           FILTER (WHERE ph.camera_id IS NOT NULL), '[]')
-           FROM persons p LEFT JOIN photos ph ON ph.event_id = p.event_id AND ph.person_id = p.id
-           WHERE p.event_id = %s AND p.merged_into IS NULL
-           GROUP BY p.id, p.first_seen, p.last_seen, p.first_camera
-           ORDER BY p.id LIMIT %s OFFSET %s""",
-        (eid, limit, offset),
-        fetch="all",
-    )
-    total = db().execute("SELECT count(*) FROM persons WHERE event_id = %s AND merged_into IS NULL", (eid,), fetch="one")[0]
-    return {
-        "total": total,
-        "persons": [
-            {
-                "id": r[0],
-                "first_seen": r[1].isoformat(),
-                "last_seen": r[2].isoformat(),
-                "first_camera": r[3],
-                "photos": [
-                    {"camera": p["camera"], "score": p["score"], "url": f"/photos/{slug}/{r[0]}/{p['camera']}.jpg"}
-                    for p in r[4]
-                ],
-            }
-            for r in rows
-        ],
-    }
 
 
 @app.get("/api/zones")
@@ -191,15 +152,6 @@ def api_history(event: str = Query(default=None), _: str = Depends(require_login
         fetch="all",
     )
     return [{"t": r[0].isoformat(), "inside": r[1], "unique_guests": r[2]} for r in rows]
-
-
-@app.get("/photos/{event}/{person}/{camera}.jpg")
-def photo(event: str, person: str, camera: str, _: str = Depends(require_login)):
-    root = Path(settings.photo_root).resolve()
-    path = (root / event / person / f"{camera}.jpg").resolve()
-    if root not in path.parents or not path.is_file():
-        raise HTTPException(status_code=404)
-    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 def ws_authorized(ws: WebSocket) -> bool:
@@ -244,3 +196,8 @@ from .cameras_api import build_router  # noqa: E402
 
 camera_router = build_router(settings, require_login, db, event_id, ws_authorized)
 app.include_router(camera_router)
+
+# People page: one folder per confirmed guest, and the review queue.
+from .people_api import build_people_router  # noqa: E402
+
+app.include_router(build_people_router(settings, require_login, db, event_id))

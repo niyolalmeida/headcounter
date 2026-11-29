@@ -1,59 +1,242 @@
-"""End-to-end test of the processing loop with fake AI models."""
+"""End-to-end tests of the processing loop with fake AI models: frames in,
+confirmed people, entries/exits, People folders and the review queue out."""
+
+import json
 
 import numpy as np
 from conftest import near, unit
 
 from headcounter.config import CameraConfig, Settings
-from headcounter.models import Detection, Face
+from headcounter.models import Detection
 from headcounter.pipeline import DryRunStore, Processor
+from headcounter.storage import EventStorage
 
 
-class FakeFace:
-    """Bright crops (the drawn person) have a face; the dark background doesn't."""
+class FakeLook:
+    """Body re-ID stand-in: the drawn person's shade decides who it is."""
 
-    def __init__(self, faces):
-        self.faces = faces
+    kind = "test"
+
+    def __init__(self, looks=None):
+        self.looks = looks or {}
+        self.n = 0
 
     def __call__(self, crop):
-        return self.faces.get(200) if crop.mean() > 100 else None
+        self.n += 1
+        shade = int(np.median(crop[crop.shape[0] // 2:, :, 0]))
+        base = self.looks.get(shade, unit(shade))
+        return near(base, 0.2, self.n)
 
 
 def frame_with(people, h=720, w=1280):
     img = np.random.default_rng(0).integers(0, 30, (h, w, 3), dtype=np.uint8)
     for (x1, y1, x2, y2), shade in people:
         img[y1:y2, x1:x2] = shade
-        # A little texture so photos have sharpness.
-        img[y1:y2:4, x1:x2] = shade // 2
+        img[y1:y2:4, x1:x2] = shade // 2  # texture so photos are sharp
+        img[y1 + (y2 - y1) // 2: y2, x1:x2:5] = shade  # keep the lower-half median at `shade`
     return img
 
 
-def test_guest_walks_in_is_counted_once_and_photographed(tmp_path):
+def settings(tmp_path):
     s = Settings()
     s.event_slug = "test"
-    s.photo_root = str(tmp_path)
-    s.min_track_frames = 1
+    s.photo_root = str(tmp_path / "photos")
+    s.min_track_frames = 6
+    s.min_track_seconds = 0.5
+    s.min_track_samples = 3
     s.checkpoint_seconds = 0
-    gate = CameraConfig(id="entrance", source="x.mp4", role="gate", line=[[0, 0.5], [1, 0.5]], in_side="right")
-    hall = CameraConfig(id="hall", source="y.mp4", role="roaming", zones={"buffet": [[0, 0], [1, 0], [1, 1], [0, 1]]})
-    alice = unit(1)
-    faces = {200: Face(alice, 0.9, (0, 0, 10, 10))}
-    store = DryRunStore()
-    p = Processor(s, [gate, hall], store, tracker=None, face_embedder=FakeFace(faces),
-                  outfit_embedder=lambda c: unit(500))
+    s.crossing_confirm_frames = 2
+    s.reid_match_threshold, s.reid_new_threshold = 0.78, 0.62
+    return s
 
-    # Alice walks down through the entrance line (y=360px).
-    for t, top in enumerate(range(0, 400, 40)):
-        box = (500, top, 650, top + 300)
-        img = frame_with([((500, top, 650, top + 300), 200)])
-        p.process("entrance", img, [Detection(1, box, 0.9)], now=float(t))
-    assert p.total_in == 1
-    # She's seen again in the hall by a different track.
-    faces[200] = Face(near(alice, 0.2, 3), 0.95, (0, 0, 10, 10))
-    img = frame_with([((300, 200, 450, 600), 200)])
-    p.process("hall", img, [Detection(77, (300, 200, 450, 600), 0.9)], now=100.0)
 
+GATE = CameraConfig(id="entrance", source="x.mp4", role="gate", line=[[0, 0.5], [1, 0.5]], in_side="right")
+HALL = CameraConfig(id="hall", source="y.mp4", role="roaming", zones={"buffet": [[0, 0], [1, 0], [1, 1], [0, 1]]})
+
+
+def make(tmp_path, store=None, look=None):
+    s = settings(tmp_path)
+    store = store or DryRunStore()
+    storage = EventStorage(tmp_path / "events", s.event_slug)
+    p = Processor(s, [GATE, HALL], store, tracker=None, outfit_embedder=look or FakeLook(), storage=storage)
+    return p, store, storage
+
+
+def walk_in(p, t0, track_ids=(1,), shade=200, x=500, jitter=False, cam="entrance"):
+    """A person walks down through the entrance line (y = 360 px)."""
+    t = t0
+    tops = list(range(0, 420, 30))
+    for i, top in enumerate(tops):
+        tid = track_ids[0] if i < len(tops) // 2 or len(track_ids) == 1 else track_ids[1]
+        bottom = top + 300
+        if jitter and 5 <= i <= 8:
+            bottom = top + (200 if i % 2 else 300)  # legs hidden: box jumps up and down
+        box = (x, top, x + 150, bottom)
+        p.process(cam, frame_with([(box, shade)]), [Detection(tid, box, 0.9)], now=t)
+        t += 0.2
+    return t
+
+
+def finish(p, t):
+    p.maybe_checkpoint(t + 60, force=True)
+
+
+def test_one_person_walking_through_is_one_guest_one_entry_one_folder(tmp_path):
+    p, store, storage = make(tmp_path)
+    # Jittery box AND ByteTrack switching the number mid-walk: the old
+    # version could count this as several entries.
+    t = walk_in(p, 0.0, track_ids=(1, 2), jitter=True)
+    finish(p, t)
+    snap = p.snapshot()
+    assert (snap["unique_guests"], snap["total_in"], snap["inside"]) == (1, 1, 1)
+    folders = sorted(d.name for d in storage.people_dir.iterdir())
+    assert folders == ["000001"]
+    files = sorted(f.name for f in (storage.people_dir / "000001").iterdir())
+    assert files == ["metadata.json", "person_000001_entrance.jpg"]
+    meta = json.loads((storage.people_dir / "000001" / "metadata.json").read_text())
+    assert meta["person_id"] == "000001" and meta["status"] == "inside" and meta["confirmed_entries"] == 1
+    assert [c["status"] for c in store.crossings if c["direction"] == "in"].count("confirmed") == 1
+
+
+def test_person_standing_in_view_for_30_seconds_is_one_guest(tmp_path):
+    p, store, storage = make(tmp_path)
+    box = (300, 200, 450, 600)
+    for i in range(150):
+        p.process("hall", frame_with([(box, 180)]), [Detection(5, box, 0.9)], now=i * 0.2)
+    finish(p, 30.0)
+    assert p.snapshot()["unique_guests"] == 1
+    assert [d.name for d in storage.people_dir.iterdir()] == ["000001"]
+    assert p.snapshot()["total_in"] == 0  # appearing on a camera is not an entry
+    assert p.snapshot()["inside"] == 1   # but seen on an inside camera = inside
+
+
+def test_same_person_on_another_camera_and_returning_keeps_the_id(tmp_path):
+    p, store, storage = make(tmp_path)
+    t = walk_in(p, 0.0)
+    p.maybe_checkpoint(t + 30, force=True)
+    box = (300, 200, 450, 600)
+    for i in range(10):
+        p.process("hall", frame_with([(box, 200)]), [Detection(77, box, 0.9)], now=100 + i * 0.2)
+    p.maybe_checkpoint(200, force=True)
+    walk_in(p, 300.0, track_ids=(9,))  # comes in again later with a new track number
+    finish(p, 320)
     snap = p.snapshot()
     assert snap["unique_guests"] == 1
-    assert snap["inside"] == 1
-    photos = sorted(f.name for f in (tmp_path / "test" / "P-0001").iterdir())
-    assert photos == ["entrance.jpg", "hall.jpg"]
+    assert snap["total_in"] == 2  # two physical entries, one guest
+    assert sorted(f.name for f in (storage.people_dir / "000001").iterdir()) == [
+        "metadata.json", "person_000001_entrance.jpg", "person_000001_hall.jpg"]
+
+
+def test_two_people_walking_in_together_are_two_guests(tmp_path):
+    p, store, storage = make(tmp_path)
+    t = 0.0
+    for top in range(0, 420, 30):
+        a, b = (300, top, 450, top + 300), (800, top, 950, top + 300)
+        p.process("entrance", frame_with([(a, 200), (b, 120)]), [Detection(1, a, 0.9), Detection(2, b, 0.88)], now=t)
+        t += 0.2
+    finish(p, t)
+    snap = p.snapshot()
+    assert (snap["unique_guests"], snap["total_in"]) == (2, 2)
+    assert sorted(d.name for d in storage.people_dir.iterdir()) == ["000001", "000002"]
+
+
+def test_brief_false_detection_crossing_the_line_is_not_counted(tmp_path):
+    p, store, storage = make(tmp_path)
+    for i, top in enumerate([150, 200, 250]):  # 3 frames only
+        box = (500, top, 650, top + 300)
+        p.process("entrance", frame_with([(box, 200)]), [Detection(4, box, 0.5)], now=i * 0.2)
+    finish(p, 1.0)
+    snap = p.snapshot()
+    assert (snap["unique_guests"], snap["total_in"]) == (0, 0)
+    assert not storage.people_dir.exists() or not any(storage.people_dir.iterdir())
+
+
+def test_unconfirmed_track_crossing_is_recorded_as_unresolved(tmp_path):
+    p, store, storage = make(tmp_path)
+    # Crosses the line clearly but is always overlapped by someone else, so
+    # no clean appearance sample: never confirmed as a person.
+    t = 0.0
+    for top in range(0, 420, 30):
+        a = (500, top, 650, top + 300)
+        b = (560, top, 710, top + 300)  # big overlap, but not a duplicate box (IoU < 0.7)
+        p.process("entrance", frame_with([(a, 200)]), [Detection(1, a, 0.9), Detection(2, b, 0.4)], now=t)
+        t += 0.2
+    finish(p, t)
+    assert p.snapshot()["total_in"] == 0
+    assert {c["status"] for c in store.crossings} == {"unresolved"}
+
+
+def test_uncertain_match_goes_to_review_and_is_not_counted(tmp_path):
+    base = unit(1)
+    other = unit(2) - (unit(2) @ base) * base
+    other /= np.linalg.norm(other)
+    lookalike = 0.70 * base + np.sqrt(1 - 0.49) * other
+    look = FakeLook({200: base, 120: lookalike})
+    look.noise = 0.0
+    p, store, storage = make(tmp_path, look=look)
+    t = walk_in(p, 0.0, shade=200)
+    p.maybe_checkpoint(t + 30, force=True)
+    # Different person who looks a lot like 000001: not sure.
+    walk_in(p, 100.0, track_ids=(5,), shade=120)
+    finish(p, 200)
+    snap = p.snapshot()
+    assert snap["unique_guests"] == 1 and snap["pending_review"] == 1
+    review = [m for m in store.matches if m["status"] == "pending"]
+    assert review and review[0]["candidate"] == "000001"
+    assert (storage.review_dir / f"review_{store.matches.index(review[0]) + 1}.jpg").exists()
+    assert [c["status"] for c in store.crossings if c["at"] >= 100] == ["unresolved"]
+
+
+def test_restart_keeps_ids_counts_and_folders(tmp_path):
+    p, store, storage = make(tmp_path)
+    t = walk_in(p, 0.0)
+    finish(p, t)
+    # Power cut: new processor, same database (store) and disk.
+    p2, _, _ = make(tmp_path, store=store)
+    snap = p2.snapshot()
+    assert (snap["unique_guests"], snap["total_in"], snap["inside"]) == (1, 1, 1)
+    box = (300, 200, 450, 600)
+    for i in range(10):
+        p2.process("hall", frame_with([(box, 200)]), [Detection(1, box, 0.9)], now=500 + i * 0.2)
+    finish(p2, 600)
+    assert p2.snapshot()["unique_guests"] == 1
+    assert [d.name for d in storage.people_dir.iterdir()] == ["000001"]
+
+
+def test_two_cameras_see_the_same_new_person_at_once(tmp_path):
+    p, store, storage = make(tmp_path)
+    a, b = (500, 100, 650, 400), (300, 200, 450, 600)
+    for i in range(12):
+        t = i * 0.2
+        p.process("entrance", frame_with([(a, 200)]), [Detection(1, a, 0.9)], now=t)
+        p.process("hall", frame_with([(b, 200)]), [Detection(3, b, 0.9)], now=t)
+    finish(p, 10)
+    assert p.snapshot()["unique_guests"] == 1
+    assert [d.name for d in storage.people_dir.iterdir()] == ["000001"]
+
+
+def test_duplicate_box_on_one_person_is_one_detection(tmp_path):
+    p, store, storage = make(tmp_path)
+    box, dup = (500, 100, 650, 400), (505, 102, 652, 405)
+    for i in range(12):
+        p.process("hall", frame_with([(box, 200)]), [Detection(1, box, 0.9), Detection(2, dup, 0.6)], now=i * 0.2)
+    finish(p, 10)
+    assert p.snapshot()["unique_guests"] == 1
+    assert p.camera_stats("hall")["total_detections"] == 12
+
+
+def test_same_uncertain_look_again_is_one_review_item(tmp_path):
+    base = unit(1)
+    other = unit(2) - (unit(2) @ base) * base
+    other /= np.linalg.norm(other)
+    look = FakeLook({200: base, 120: 0.70 * base + np.sqrt(1 - 0.49) * other})
+    p, store, storage = make(tmp_path, look=look)
+    t = walk_in(p, 0.0, shade=200)
+    p.maybe_checkpoint(t + 30, force=True)
+    box = (300, 200, 450, 600)
+    for start, tid in ((100, 5), (120, 6)):  # standing in the hall, new track number later
+        for i in range(10):
+            p.process("hall", frame_with([(box, 120)]), [Detection(tid, box, 0.9)], now=start + i * 0.2)
+        p.maybe_checkpoint(start + 15, force=True)
+    assert [m["status"] for m in store.matches if m["status"] == "pending"] == ["pending"]
+    assert p.snapshot()["unique_guests"] == 1

@@ -40,10 +40,11 @@ def create_app(hub: LiveHub, token: str) -> FastAPI:
         return {"ok": True, "version": hub.version}
 
     @app.get("/internal/updates")
-    def updates(since: int = 0, timeout: float = Query(default=10.0, le=30), x_internal_token: str | None = Header(default=None)):
+    def updates(since: int = 0, timeout: float = Query(default=10.0, le=30), boot: str = "",
+                x_internal_token: str | None = Header(default=None)):
         check(x_internal_token)
-        if since <= 0:
-            return hub.snapshot()
+        if since <= 0 or (boot and boot != hub.boot):
+            return hub.snapshot()  # first call, or the processor restarted since
         return hub.updates(since, timeout)
 
     @app.get("/internal/frame/{camera_id}")

@@ -4,8 +4,10 @@ De-duplicated guest headcount from venue CCTV for wedding caterers. See README.m
 
 ## Layout
 - `headcounter/pipeline.py` main loop; `Processor` holds per-camera state and is testable with fake models.
-- `identity.py` assigns unique person IDs (face first, outfit fallback, merges). Pure numpy, no ML imports.
-- `models.py` is the only module importing ultralytics/insightface/torchreid/onnxruntime, all lazily.
+- `identity.py` assigns anonymous person IDs (`000001`) from body appearance only: NO face recognition. A camera track is never a person: confirm over several frames/samples, decide on the averaged vector, (match, new) threshold band with an uncertain band that goes to review and is never counted. Pure numpy, no ML imports.
+- `counting.py`: `LineCounter` (multi-frame side confirmation) + `PersonBook` (per-person entries/exits with debounce). Crossings of unconfirmed tracks wait, then become confirmed or `unresolved`.
+- `storage.py`: People folders `<EVENTS_ROOT>/<event>/People/<id>/person_<id>_<camera>.jpg` + `metadata.json`, `Review/`. DB is the source of truth; People page edits (`people_api.py`) reach the processor via `sync_identity()`.
+- `models.py` is the only module importing ultralytics/torchreid/onnxruntime, all lazily.
 - DEVICE: `cuda:0` (NVIDIA, Ultralytics track), `directml` (AMD/Intel on Windows: YOLO exported to ONNX, ONNX Runtime DirectML + supervision ByteTrack), `cpu`.
 - `db.py` PostgreSQL (psycopg 3, plain Postgres, embeddings as REAL[]), autocommit; schema in `db/init/001_schema.sql` (idempotent).
 - Live monitoring: processor runs `live_server.py` (127.0.0.1:8001, X-Internal-Token derived from DATABASE_URL+DASHBOARD_PASSWORD) with `events.LiveHub`; dashboard's `cameras_api.ProcessorLink` long-polls it and fans out on `/ws/cameras`, proxies MJPEG at `/api/cameras/{id}/stream`. Boxes are normalised; video = analysed frames.

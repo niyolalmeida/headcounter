@@ -1,37 +1,23 @@
-from types import SimpleNamespace
-
 import numpy as np
 
-from headcounter.models import frontal_score, pick_own_face
 
+def test_colour_body_vector_separates_outfits():
+    """Fallback matcher: same outfit = very similar, different outfit = not."""
+    from headcounter.models import color_histogram_embedding
 
-def face(x1, y1, x2, y2):
-    return SimpleNamespace(bbox=np.array([x1, y1, x2, y2], float))
+    def person(top, bottom, seed):
+        rng = np.random.default_rng(seed)
+        img = np.zeros((300, 120, 3), np.uint8)
+        img[:75] = (60, 80, 120)  # head
+        img[75:175] = top
+        img[175:] = bottom
+        return np.clip(img.astype(int) + rng.integers(-12, 12, img.shape), 0, 255).astype(np.uint8)
 
-
-def test_picks_centred_face_in_top_of_box():
-    own = face(40, 10, 60, 30)
-    assert pick_own_face([own], 100, 300) is own
-
-
-def test_ignores_neighbours_face_at_edge():
-    own, neighbour = face(42, 10, 58, 30), face(0, 10, 15, 30)
-    assert pick_own_face([neighbour, own], 100, 300) is own
-
-
-def test_two_equally_central_faces_is_ambiguous():
-    assert pick_own_face([face(30, 10, 50, 30), face(50, 10, 70, 30)], 100, 300) is None
-
-
-def test_face_low_in_box_is_not_this_persons():
-    assert pick_own_face([face(40, 250, 60, 270)], 100, 300) is None
-
-
-def test_frontal_score():
-    straight = np.array([[30, 40], [70, 40], [50, 60], [35, 80], [65, 80]], float)
-    turned = np.array([[30, 40], [45, 40], [42, 60], [35, 80], [50, 80]], float)
-    assert frontal_score(straight) > 0.95
-    assert frontal_score(turned) < frontal_score(straight)
+    a1, a2 = person((200, 30, 30), (40, 40, 40), 1), person((200, 30, 30), (40, 40, 40), 2)
+    b = person((30, 200, 30), (200, 200, 200), 3)
+    va, va2, vb = (color_histogram_embedding(x) for x in (a1, a2, b))
+    assert float(va @ va2) > 0.9
+    assert float(va @ vb) < 0.6
 
 
 def test_onnx_detector_decodes_person_boxes():

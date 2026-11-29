@@ -105,9 +105,12 @@ class FotoOwlExporter:
                 raise IOError(f"HTTP {resp.status}")
 
 
-def zip_event(photo_root: str, event_slug: str, out: str) -> int:
-    """Pack <photo_root>/<event>/** into a ZIP. Returns the number of photos."""
-    base = Path(photo_root) / event_slug
+def zip_event(events_dir: str | Path, event_slug: str, out: str) -> int:
+    """Pack the event's People folders (<events>/<event>/People/**) into a ZIP.
+    Returns the number of photos."""
+    from .storage import EventStorage
+
+    base = EventStorage(events_dir, event_slug).people_dir
     n = 0
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         for f in sorted(base.rglob("*.jpg")):
@@ -128,7 +131,9 @@ def main() -> None:
     z.add_argument("--out", default=None)
     args = ap.parse_args()
     out = args.out or f"{args.event}-photos.zip"
-    n = zip_event(s.photo_root, args.event, out)
+    from .storage import events_root
+
+    n = zip_event(events_root(s), args.event, out)
     print(f"wrote {n} photos to {out}")
 
 
