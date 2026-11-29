@@ -50,7 +50,13 @@ if [[ ! -f "$APP/.env" ]]; then
   chmod 600 "$APP/.env"; chown headcounter:headcounter "$APP/.env"
   echo "    Dashboard login: admin / $DPW   (saved in $APP/.env)"
 fi
-[[ -f "$APP/config/cameras.yaml" ]] || cp "$APP/config/cameras.example.yaml" "$APP/config/cameras.yaml"
+# Start with no cameras: add them on the dashboard's Cameras page.
+if [[ ! -f "$APP/config/cameras.yaml" ]]; then
+  printf '# Managed from the dashboard Cameras page.\ncameras: []\n' > "$APP/config/cameras.yaml"
+fi
+# Camera links include their passwords; the dashboard saves this file.
+chown headcounter:headcounter "$APP/config" "$APP/config/cameras.yaml"
+chmod 700 "$APP/config"; chmod 600 "$APP/config/cameras.yaml"
 set -a; source "$APP/.env"; set +a
 
 echo "==> PostgreSQL database"
@@ -95,9 +101,10 @@ systemctl enable headcounter-processor.service
 cat <<MSG
 
 Setup done.
- 1. Edit $APP/config/cameras.yaml with your camera RTSP addresses.
- 2. Set EVENT_SLUG / EVENT_NAME in $APP/.env for the event.
- 3. Start counting:   sudo systemctl start headcounter-processor
- 4. Dashboard:        http://<this-machine-ip>:8000
+ 1. Start counting:   sudo systemctl start headcounter-processor
+ 2. Dashboard:        http://<this-machine-ip>:8000  ->  Cameras  ->  + Add camera
+ 3. Set EVENT_SLUG / EVENT_NAME in $APP/.env for each event.
+ Forgot the password: sudo -u headcounter $APP/.venv/bin/python -m headcounter.admin reset-password --env $APP/.env
+                      then: sudo systemctl restart headcounter-processor headcounter-dashboard
  Logs:                journalctl -u headcounter-processor -f
 MSG

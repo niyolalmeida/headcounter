@@ -185,6 +185,18 @@ class PostgresStore:
             "SELECT person_id, camera_id, score FROM photos WHERE event_id = %s", (self.event_id,), fetch="all"
         )
 
+    def add_detection_event(self, ev: dict) -> None:
+        import json
+
+        self.db.execute(
+            """INSERT INTO detection_events (event_id, at, camera_id, type, track_id, person_id, confidence, message, extra)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            (
+                self.event_id, ts(ev["at"]), ev["camera_id"], ev["type"], ev.get("track_id"),
+                ev.get("person_id"), ev.get("confidence"), ev["message"], json.dumps(ev.get("extra") or {}),
+            ),
+        )
+
     # -- counts / checkpoints -------------------------------------------------------
     def save_counts(self, inside: int, total_in: int, total_out: int, unique_guests: int, detail: dict | None = None) -> None:
         import json

@@ -54,6 +54,8 @@ def purge_database(db, photo_root: str | Path, retention_days: int, dry_run: boo
     for slug, _, pid in rows:
         if not dry_run:
             shutil.rmtree(Path(photo_root) / slug / pid, ignore_errors=True)
+    if not dry_run:
+        db.execute("DELETE FROM detection_events WHERE at < now() - make_interval(days => %s)", (retention_days,))
     if not dry_run and rows:
         # ON DELETE CASCADE removes embeddings, sightings and photo rows.
         db.execute("DELETE FROM persons WHERE last_seen < now() - make_interval(days => %s)", (retention_days,))

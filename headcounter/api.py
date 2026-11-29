@@ -202,17 +202,29 @@ def photo(event: str, person: str, camera: str, _: str = Depends(require_login))
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
-@app.websocket("/ws/live")
-async def ws_live(ws: WebSocket):
+def ws_authorized(ws: WebSocket) -> bool:
     # Browsers re-send the page's Basic-auth login on the WebSocket upgrade.
     import base64
 
     auth = ws.headers.get("authorization", "")
     try:
         user, _, pw = base64.b64decode(auth.split(" ", 1)[1]).decode().partition(":")
-        ok = _check(HTTPBasicCredentials(username=user, password=pw))
+        return _check(HTTPBasicCredentials(username=user, password=pw))
     except Exception:  # noqa: BLE001
-        ok = False
+        return False
+
+
+@app.get("/static/{name}")
+def static_file(name: str, _: str = Depends(require_login)):
+    allowed = {"app.js": "text/javascript", "app.css": "text/css"}
+    if name not in allowed:
+        raise HTTPException(status_code=404)
+    return FileResponse(STATIC / name, media_type=allowed[name], headers={"Cache-Control": "no-cache"})
+
+
+@app.websocket("/ws/live")
+async def ws_live(ws: WebSocket):
+    ok = ws_authorized(ws)
     if not ok:
         await ws.close(code=4401)
         return
@@ -225,3 +237,10 @@ async def ws_live(ws: WebSocket):
             await asyncio.sleep(1)
     except WebSocketDisconnect:
         return
+
+
+# Cameras, Detection Logs, Analytics and Settings pages.
+from .cameras_api import build_router  # noqa: E402
+
+camera_router = build_router(settings, require_login, db, event_id, ws_authorized)
+app.include_router(camera_router)

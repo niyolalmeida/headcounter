@@ -85,3 +85,36 @@ def test_retention_purges_old_guests(store, tmp_path):
     assert not (tmp_path / store_slug(store) / old).exists()
     left = store.db.execute("SELECT count(*) FROM embeddings WHERE event_id = %s", (store.event_id,), fetch="one")
     assert left == (0,)
+
+
+def test_detection_events_saved_and_listed(monkeypatch, tmp_path):
+    import importlib
+
+    from fastapi.testclient import TestClient
+
+    from headcounter.events import DetectionEventService, LiveHub
+
+    from headcounter.db import Database, PostgresStore
+
+    slug = f"test-{uuid.uuid4().hex[:8]}"
+    db = Database(URL)
+    db.apply_schema()
+    store = PostgresStore(db, slug, "Test")
+    svc = DetectionEventService(LiveHub(), store, {"gate": "Main gate"})
+    svc.emit("track_created", "gate", track_id=3, confidence=0.91, at=1000.0)
+    svc.emit("guest_matched", "gate", track_id=3, person_id="P-0001", confidence=0.71,
+             extra={"method": "face"}, at=1001.0)
+
+    monkeypatch.setenv("DATABASE_URL", URL)
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "secret")
+    monkeypatch.setenv("CAMERAS_FILE", str(tmp_path / "cameras.yaml"))
+    import headcounter.api as api
+
+    importlib.reload(api)
+    c = TestClient(api.app)
+    rows = c.get(f"/api/events?event={slug}", auth=("admin", "secret")).json()["events"]
+    assert [r["type"] for r in rows] == ["guest_matched", "track_created"]  # newest first
+    assert rows[0]["person_id"] == "P-0001" and rows[0]["confidence"] == pytest.approx(0.71)
+    only = c.get(f"/api/events?event={slug}&type=track_created", auth=("admin", "secret")).json()["events"]
+    assert len(only) == 1

@@ -119,6 +119,9 @@ class _Track:
     outfit: np.ndarray | None = None  # running mean
     faces: list[np.ndarray] = field(default_factory=list)
     visible: set[int] | None = None  # track IDs in the current frame
+    # How the guest ID was decided, for the activity feed (set once, then
+    # read and cleared by the caller with IdentityResolver.pop_decision).
+    decision: dict | None = None
 
 
 class IdentityResolver:
@@ -130,12 +133,14 @@ class IdentityResolver:
         min_track_frames: int = 8,
         merge_margin: float = 0.10,
         track_timeout: float = 5.0,
+        uncertain_margin: float = 0.08,
     ):
         self.store = store
         self.face_threshold = face_threshold
         self.outfit_threshold = outfit_threshold
         self.min_track_frames = min_track_frames
         self.merge_margin = merge_margin
+        self.uncertain_margin = uncertain_margin
         self.track_timeout = track_timeout
         self.faces = Gallery()
         self.outfits = Gallery()
@@ -228,12 +233,16 @@ class IdentityResolver:
     def _assign(self, tr: _Track, now: float) -> str:
         exclude = self._busy_persons(tr)
         match: str | None = None
+        method, similarity = None, None
+        near: tuple[str, str, float] | None = None  # closest non-match (kind, id, sim)
         face = tr.faces[-1] if tr.faces else None
 
         if face is not None:
             pid, sim = self.faces.best(face, exclude)
             if pid and sim >= self.face_threshold:
-                match = pid
+                match, method, similarity = pid, "face", sim
+            elif pid and sim >= self.face_threshold - self.uncertain_margin:
+                near = ("face", pid, sim)
 
         if match is None and tr.outfit is not None:
             pid, sim = self.outfits.best(tr.outfit, exclude)
@@ -241,14 +250,33 @@ class IdentityResolver:
                 # A face that didn't match a person with known faces = different person.
                 contradicts = face is not None and self.faces.has(pid)
                 if not contradicts:
-                    match = pid
+                    match, method, similarity = pid, "outfit", sim
+                elif near is None:
+                    near = ("outfit", pid, sim)
+            elif pid and sim >= self.outfit_threshold - self.uncertain_margin and near is None:
+                near = ("outfit", pid, sim)
 
         if match is None:
             match = self.store.create_person(tr.camera_id, now)
             self._persons.add(match)
+            tr.decision = {"result": "new", "person_id": match}
+            if near:
+                # Close to an existing guest but below the threshold: counted as
+                # new, flagged so a person can review it.
+                tr.decision.update(result="uncertain", method=near[0], candidate=near[1], similarity=round(near[2], 3))
+        else:
+            tr.decision = {"result": "matched", "person_id": match, "method": method, "similarity": round(float(similarity), 3)}
 
         self._remember(match, tr)
         return match
+
+    def pop_decision(self, camera_id: str, track_id: int) -> dict | None:
+        """The identity decision made for this track since the last call, if any."""
+        tr = self._tracks.get((camera_id, track_id))
+        if tr is None or tr.decision is None:
+            return None
+        d, tr.decision = tr.decision, None
+        return d
 
     def _refine(self, tr: _Track) -> None:
         pid = tr.person_id
@@ -263,6 +291,7 @@ class IdentityResolver:
                     # Outfit-only ID turned out to be someone we already know.
                     self._merge(pid, other)
                     tr.person_id = self.resolve_alias(pid)
+                    tr.decision = {"result": "merged", "person_id": tr.person_id, "merged_from": pid, "method": "face", "similarity": round(float(sim), 3)}
                     pid = tr.person_id
         self._remember(pid, tr)
 

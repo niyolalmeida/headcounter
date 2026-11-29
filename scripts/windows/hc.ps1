@@ -2,6 +2,7 @@
 #   hc start | stop | restart | status | logs
 #   hc check-camera "rtsp://user:pass@ip:554/..."
 #   hc replay [event-name]
+#   hc reset-password [new-password]
 #   hc cleanup | backup | help
 param([string]$Command = "help", [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest)
 
@@ -68,18 +69,33 @@ switch ($Command) {
         Write-Host ""
         Write-Host "Photos: $App\data\photos\$eventName"
     }
+    "reset-password" {
+        # The processor and dashboard derive their private link from this
+        # password, so both are restarted.
+        if ($Rest) { & $py -m headcounter.admin reset-password --password $Rest[0] }
+        else { & $py -m headcounter.admin reset-password }
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        # Keep .env readable only by administrators and SYSTEM (it holds passwords).
+        icacls (Join-Path $App ".env") /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" | Out-Null
+        Stop-HC "processor"; Stop-HC "dashboard"
+        Start-Sleep -Seconds 2
+        Start-ScheduledTask -TaskName "Headcounter-dashboard"
+        Start-ScheduledTask -TaskName "Headcounter-processor"
+        Write-Host "Restarted. Log in at http://localhost:8000 with the password above."
+    }
     "cleanup" { & $py -m headcounter.retention }
     "backup" { & $py scripts\backup.py }
     default {
         Write-Host @"
 Headcounter commands (run in the headcounter folder):
   hc check-camera "rtsp://..."   test a camera link and save a picture (camera_check.jpg)
-  hc start                       start counting with the cameras in config\cameras.yaml
+  hc start                       start counting (add cameras on the Cameras page)
   hc logs                        watch what's happening live
   hc stop                        stop counting
   hc restart                     restart after changing settings
   hc status                      show whether everything is running
   hc replay [event-name]         test with videos in the videos folder
+  hc reset-password              forgot the dashboard password? prints a new one
   hc cleanup                     delete photos older than RETENTION_DAYS now
   hc backup                      back up the database now
 Dashboard: http://localhost:8000

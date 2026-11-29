@@ -12,6 +12,9 @@ weddings and events.
   shot of only that person from each camera.
 * **Survives power cuts**: IDs, counts and photos resume where they stopped.
 * **Keeps photos for 21 days** (configurable), then deletes them.
+* **Live CCTV monitoring**: every camera's live video with AI boxes
+  (`PERSON #104 | 96%`), ONLINE/OFFLINE status, FPS, and a live activity
+  feed; add, test and edit cameras from the dashboard.
 * Runs on **Windows 10/11** or **Ubuntu**, no Docker needed. Docker is optional.
 
 **New here? Follow [TESTING.md](TESTING.md)**: install, connect a camera, and test with a phone video.
@@ -50,7 +53,44 @@ weddings and events.
    (source of truth)                │
         │                           ▼
         └──────────────► api.py dashboard  http://<machine>:8000
+                                    ▲
+   processor's private link         │  live boxes, events, camera health
+   (127.0.0.1:8001, token) ─────────┘  + MJPEG video of the analysed frames
 ```
+
+### Live camera monitoring
+
+The dashboard has a sidebar: **Dashboard** (the counts), **Cameras**,
+**Guest Directory**, **Detection Logs**, **Analytics**, **Settings**.
+
+* **Cameras** shows every camera in a grid (or one at a time, or full
+  screen) with its live video, status (ONLINE / CONNECTING / OFFLINE /
+  DISABLED), FPS, people in view, and an overlay box per person.
+* Cameras are added, tested, edited and removed there. They are saved in
+  `config/cameras.yaml` on the Headcounter computer; the processor picks up
+  changes within 2 seconds, without a restart. Each camera can have
+  processing or AI switched off, its own AI frames per second, an entry line
+  and zones drawn on its picture.
+* Camera passwords never leave the Headcounter computer: the browser only
+  ever sees `user:****@`, and errors and logs are scrubbed.
+* Video: the processor streams the exact frames it analysed (as MJPEG, only
+  while someone is watching) through the dashboard, behind the dashboard
+  login. Box positions are sent separately over a WebSocket, as fractions of
+  the frame, so they line up with the picture at any size.
+* A camera that drops out is retried automatically (1, 2, 4 ... 30 s) and
+  never stops the other cameras or the dashboard.
+
+Three different numbers, never mixed up:
+
+* **Detections**: person boxes found in frames (counts every frame).
+* **Camera track** (`PERSON #104`): one person followed by ByteTrack while
+  they stay in one camera's view. Local to that camera; a new number when
+  they come back.
+* **Guest ID** (`P-0012`): the permanent ID from face/outfit
+  re-identification across cameras. A track is shown as a guest only once
+  re-identification has decided: *matched* (same as an earlier guest),
+  *new*, or *uncertain* (close to an earlier guest but below the threshold,
+  so counted as new and flagged in the activity feed).
 
 ### Do I need to train a model?
 
@@ -153,16 +193,18 @@ PostgreSQL (updated every few seconds).
    under "Same-domain ReID" / MSMT17 download **osnet_x1_0**, and save it as
    `/opt/headcounter/models/osnet_x1_0_msmt17.pth`. Without it, a simpler
    colour-based outfit match is used.
-4. **Add your cameras** in `/opt/headcounter/config/cameras.yaml` (RTSP
-   addresses; see the comments in the file). Mark the entrance camera as
-   `role: gate` and set its line across the doorway.
+4. **Add your cameras** on the dashboard's **Cameras** page (**+ Add
+   camera**, paste the RTSP link, **Test connection**, Save). Make the
+   entrance camera an *Entrance* and set its line across the doorway.
 5. **For each event**, set `EVENT_SLUG` and `EVENT_NAME` in
    `/opt/headcounter/.env`, then:
    ```bash
    sudo systemctl restart headcounter-processor
    ```
 6. Open the dashboard: `http://<machine-ip>:8000` (login `admin` and the
-   printed password).
+   printed password). Forgot it? Run
+   `sudo -u headcounter /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --env /opt/headcounter/.env`
+   and restart both services.
 
 Useful commands:
 
@@ -254,6 +296,7 @@ Plain PostgreSQL, no extensions. Face and outfit vectors are stored as
 | `photos` | Best photo per guest per camera, with quality score |
 | `crossings` | Every in/out crossing at a gate line |
 | `counts` | Count snapshots every few seconds (charts and crash recovery) |
+| `detection_events` | Activity feed history: tracks, guest matches, zones, camera connects/disconnects |
 
 Example: how many different guests went to the buffet?
 
@@ -342,6 +385,8 @@ This is not legal advice; check with a lawyer for your situation.
 If you'd rather use Docker later, `docker-compose.yml` runs the same
 services (PostgreSQL, Redis, processor, dashboard, nightly cleanup/backup)
 with `restart: always`. Needs the NVIDIA Container Toolkit for the GPU.
+The dashboard reaches the processor's live video at `http://processor:8001`
+inside the Docker network (not published to the host).
 
 ```bash
 cp .env.example .env    # edit passwords
@@ -360,10 +405,15 @@ headcounter/
   identity.py    unique IDs, duplicate avoidance, merges
   counting.py    gate-line in/out, zones
   photos.py      best photo per guest per camera
-  pipeline.py    main loop and checkpoints
+  pipeline.py    main loop, camera workers, health, checkpoints
+  camera_manager.py  add/edit/remove cameras (cameras.yaml), link masking
+  events.py      live hub and activity events
+  live_server.py processor's private live link (video + updates)
+  cameras_api.py Cameras page API, WebSocket, video proxy, logs, analytics
+  admin.py       reset-password
   db.py          PostgreSQL storage
   live.py        live numbers in Redis
-  api.py         dashboard + API  (static/index.html)
+  api.py         dashboard + API  (static/index.html, app.js, app.css)
   retention.py   delete data after RETENTION_DAYS
   fotoowl.py     export, webhook, API stub
 db/init/         database schema
@@ -371,5 +421,5 @@ deploy/systemd/  services and timers (Ubuntu)
 scripts/windows/ Windows setup, hc commands, service runner
 deploy/docker/   optional Dockerfile
 scripts/         setup, backup, model download
-tests/           unit tests
+tests/           unit tests; tests/frontend/ browser check (Playwright)
 ```
