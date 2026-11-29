@@ -70,6 +70,36 @@ Same steps, using CCTV/NVR exports instead of a phone video:
 - Try at least one busy stretch (a crowd arriving together) and one dim
   stretch (evening lighting); these are the hardest cases.
 
+## Testing with one live camera
+
+1. Check the link works (saves a picture called `camera_check.jpg`):
+   ```bash
+   cd /opt/headcounter
+   .venv/bin/python scripts/check_camera.py "rtsp://USER:PASSWORD@CAMERA-IP:554/..."
+   ```
+2. Put the link in `/opt/headcounter/config/cameras.yaml` (`sudo nano` it).
+   For a single camera, keep only one entry:
+   ```yaml
+   cameras:
+     - id: entrance
+       name: Entrance
+       source: rtsp://USER:PASSWORD@CAMERA-IP:554/...
+       role: gate
+       line: [[0.0, 0.60], [1.0, 0.60]]
+       in_side: right
+   ```
+   This file holds the camera password. It stays on your machine and is
+   never added to git. Don't paste the link into chats.
+3. Start it and watch the log:
+   ```bash
+   sudo systemctl restart headcounter-processor headcounter-dashboard
+   journalctl -u headcounter-processor -f
+   ```
+   You should see `camera entrance connected`. Walk past the camera and
+   you'll see `P-0001 IN at entrance`.
+4. Dashboard: on the same machine open http://localhost:8000, from another
+   device http://<machine-ip>:8000.
+
 ## Going live
 
 1. Put the camera RTSP addresses in `/opt/headcounter/config/cameras.yaml`.
