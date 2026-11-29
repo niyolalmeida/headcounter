@@ -37,6 +37,11 @@ def _env_float(name: str, default: float) -> float:
     return float(os.environ.get(name, default))
 
 
+def _env_opt_float(name: str) -> float | None:
+    v = os.environ.get(name, "").strip()
+    return float(v) if v else None
+
+
 def _env_int(name: str, default: int) -> int:
     return int(os.environ.get(name, default))
 
@@ -76,14 +81,26 @@ class Settings:
     yolo_model: str = field(default_factory=lambda: _env("YOLO_MODEL", "yolo11s.pt"))
     yolo_confidence: float = field(default_factory=lambda: _env_float("YOLO_CONFIDENCE", 0.45))
     osnet_weights: str = field(default_factory=lambda: _env("OSNET_WEIGHTS", ""))
-    # Where InsightFace keeps its face models (inside the app folder, so the
-    # background service and the setup user share one copy).
+    # Folder for downloaded model files (inside the app folder).
     models_dir: str = field(default_factory=lambda: _env("MODELS_DIR", "models"))
 
-    face_match_threshold: float = field(default_factory=lambda: _env_float("FACE_MATCH_THRESHOLD", 0.42))
-    outfit_match_threshold: float = field(default_factory=lambda: _env_float("OUTFIT_MATCH_THRESHOLD", 0.80))
-    min_track_frames: int = field(default_factory=lambda: _env_int("MIN_TRACK_FRAMES", 8))
+    # Unique-person matching on body appearance (no face recognition).
+    # Similarity >= REID_MATCH_THRESHOLD: same guest. Below REID_NEW_THRESHOLD:
+    # new guest. In between: uncertain, not counted until reviewed. Empty =
+    # the right default for the matcher in use (OSNet or colour fallback).
+    reid_match_threshold: float | None = field(default_factory=lambda: _env_opt_float("REID_MATCH_THRESHOLD"))
+    reid_new_threshold: float | None = field(default_factory=lambda: _env_opt_float("REID_NEW_THRESHOLD"))
+    # Evidence needed before a camera track can become a confirmed person.
+    min_track_frames: int = field(default_factory=lambda: _env_int("MIN_TRACK_FRAMES", 10))
+    min_track_seconds: float = field(default_factory=lambda: _env_float("MIN_TRACK_SECONDS", 1.0))
+    min_track_samples: int = field(default_factory=lambda: _env_int("MIN_TRACK_SAMPLES", 3))
+    # The same person crossing the entry line the same way again within this
+    # many seconds is one entry, not two.
+    crossing_debounce_seconds: float = field(default_factory=lambda: _env_float("CROSSING_DEBOUNCE_SECONDS", 20))
+    crossing_confirm_frames: int = field(default_factory=lambda: _env_int("CROSSING_CONFIRM_FRAMES", 3))
 
+    # Older photo folder. People folders go in an "events" folder next to it
+    # (or EVENTS_ROOT): <events>/<event>/People/000001/...
     photo_root: str = field(default_factory=lambda: _env("PHOTO_ROOT", "data/photos"))
     photo_min_height_px: int = field(default_factory=lambda: _env_int("PHOTO_MIN_HEIGHT_PX", 160))
     photo_replace_margin: float = field(default_factory=lambda: _env_float("PHOTO_REPLACE_MARGIN", 0.05))

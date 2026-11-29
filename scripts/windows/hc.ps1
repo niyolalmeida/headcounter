@@ -67,7 +67,7 @@ switch ($Command) {
         Write-Host "Watch it at: http://localhost:8000/?event=$eventName"
         & $py -m headcounter.pipeline --cameras config\cameras.replay.yaml
         Write-Host ""
-        Write-Host "Photos: $App\data\photos\$eventName"
+        Write-Host "People folders: $App\data\events\$eventName\People"
     }
     "reset-password" {
         # The processor and dashboard derive their private link from this

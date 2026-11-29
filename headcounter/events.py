@@ -19,6 +19,7 @@ import itertools
 import logging
 import threading
 import time
+import uuid
 from collections import Counter, deque
 
 log = logging.getLogger(__name__)
@@ -28,12 +29,17 @@ EVENT_TYPES = {
     "track_created": "New person detected (camera track started)",
     "track_updated": "Person track updated",
     "track_lost": "Person left the camera view",
-    "guest_new": "New guest identified",
-    "guest_matched": "Matched an existing guest",
+    "guest_new": "New guest confirmed",
+    "guest_matched": "Recognised an existing guest",
     "guest_merged": "Duplicate guest IDs merged",
-    "match_uncertain": "Uncertain identity match (counted as new guest)",
+    "match_uncertain": "Uncertain match (not counted)",
+    "review_queued": "Sent for review (not counted)",
     "zone_entered": "Entered zone",
     "line_crossed": "Crossed the entry line",
+    "entry_confirmed": "Entry confirmed",
+    "exit_confirmed": "Exit confirmed",
+    "crossing_ignored": "Repeat crossing ignored",
+    "crossing_unresolved": "Crossing not counted",
     "camera_connecting": "Connecting to camera",
     "camera_connected": "Camera connected",
     "camera_reconnected": "Camera reconnected",
@@ -46,6 +52,9 @@ class LiveHub:
         self._cond = threading.Condition()
         self._seq = itertools.count(1)
         self.version = 0
+        # Changes on every processor start, so the dashboard knows that
+        # version numbers started again and takes a full snapshot.
+        self.boot = uuid.uuid4().hex
         self.events: deque[dict] = deque(maxlen=max_events)
         self.detections: dict[str, dict] = {}   # camera -> latest metadata (with "v")
         self.cameras: dict[str, dict] = {}      # camera -> health/stats (with "v")
@@ -110,6 +119,7 @@ class LiveHub:
                     break
                 self._cond.wait(left)
             return {
+                "boot": self.boot,
                 "version": self.version,
                 "events": [e for e in self.events if e["v"] > since],
                 "detections": {k: v for k, v in self.detections.items() if v["v"] > since},
@@ -121,6 +131,7 @@ class LiveHub:
     def snapshot(self) -> dict:
         with self._cond:
             return {
+                "boot": self.boot,
                 "version": self.version,
                 "events": list(self.events),
                 "detections": dict(self.detections),

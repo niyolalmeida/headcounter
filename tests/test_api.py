@@ -7,13 +7,20 @@ from fastapi.testclient import TestClient
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DASHBOARD_PASSWORD", "secret")
-    monkeypatch.setenv("PHOTO_ROOT", str(tmp_path))
+    monkeypatch.setenv("PHOTO_ROOT", str(tmp_path / "photos"))
+    monkeypatch.setenv("EVENT_SLUG", "ev")
+    monkeypatch.delenv("EVENTS_ROOT", raising=False)
     import headcounter.api as api
 
     importlib.reload(api)
-    (tmp_path / "ev" / "P-0001").mkdir(parents=True)
-    (tmp_path / "ev" / "P-0001" / "cam1.jpg").write_bytes(b"\xff\xd8jpg")
+    folder = tmp_path / "events" / "ev" / "People" / "000001"
+    folder.mkdir(parents=True)
+    (folder / "person_000001_cam1.jpg").write_bytes(b"\xff\xd8jpg")
+    (tmp_path / "secret.jpg").write_bytes(b"\xff\xd8no")
     return TestClient(api.app)
+
+
+PHOTO = "/api/people/000001/files/person_000001_cam1.jpg?event=ev"
 
 
 def test_health_is_public(client):
@@ -22,19 +29,21 @@ def test_health_is_public(client):
 
 def test_dashboard_and_photos_need_login(client):
     assert client.get("/").status_code == 401
-    assert client.get("/photos/ev/P-0001/cam1.jpg").status_code == 401
+    assert client.get(PHOTO).status_code == 401
     assert client.get("/", auth=("admin", "wrong")).status_code == 401
     assert client.get("/", auth=("admin", "secret")).status_code == 200
 
 
-def test_photo_served_with_login(client):
-    r = client.get("/photos/ev/P-0001/cam1.jpg", auth=("admin", "secret"))
+def test_person_photo_served_with_login(client):
+    r = client.get(PHOTO, auth=("admin", "secret"))
     assert r.status_code == 200 and r.content.startswith(b"\xff\xd8")
 
 
 def test_photo_path_traversal_blocked(client):
-    r = client.get("/photos/..%2F..%2Fetc/x/passwd.jpg", auth=("admin", "secret"))
-    assert r.status_code == 404
+    auth = ("admin", "secret")
+    assert client.get("/api/people/000001/files/..%2F..%2F..%2Fsecret.jpg", auth=auth).status_code == 404
+    assert client.get("/api/people/..%2F..%2F/files/secret.jpg", auth=auth).status_code == 404
+    assert client.get("/api/people/000001/files/x.jpg?event=..%2F..", auth=auth).status_code == 404
 
 
 def test_env_file_loader(tmp_path, monkeypatch):

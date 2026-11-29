@@ -31,7 +31,7 @@ echo "==> App user and folders"
 id headcounter &>/dev/null || useradd --system --create-home --shell /usr/sbin/nologin headcounter
 # Allow GPU access
 usermod -aG video headcounter || true
-mkdir -p "$APP" "$DATA/photos" "$DATA/exports" /var/backups/headcounter
+mkdir -p "$APP" "$DATA/photos" "$DATA/events" "$DATA/exports" /var/backups/headcounter
 rsync -a --exclude .git --exclude .venv --exclude data "$SRC/" "$APP/"
 chown -R headcounter:headcounter "$APP" "$DATA" /var/backups/headcounter
 

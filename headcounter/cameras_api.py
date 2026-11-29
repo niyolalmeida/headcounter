@@ -26,6 +26,7 @@ from fastapi.responses import Response, StreamingResponse
 
 from .camera_manager import CameraManager, redact
 from .config import Settings
+from .storage import events_root
 
 log = logging.getLogger(__name__)
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mkv", ".mov", ".m4v", ".ts", ".mpg", ".mpeg"}
@@ -38,6 +39,7 @@ class ProcessorLink:
         self.settings = settings
         self.online = False
         self.version = 0
+        self.boot = ""
         self.cameras: dict[str, dict] = {}
         self.detections: dict[str, dict] = {}
         self.events: list[dict] = []
@@ -104,14 +106,13 @@ class ProcessorLink:
         async with httpx.AsyncClient(base_url=base, headers=self.headers, timeout=httpx.Timeout(20, connect=2)) as client:
             while self.clients:
                 try:
-                    r = await client.get("/internal/updates", params={"since": self.version, "timeout": 10})
+                    r = await client.get("/internal/updates", params={"since": self.version, "timeout": 10, "boot": self.boot})
                     r.raise_for_status()
                     data = r.json()
-                    if data["version"] < self.version:  # processor restarted
-                        self.version = 0
-                        continue
+                    restarted = data.get("boot", "") != self.boot
+                    self.boot = data.get("boot", "")
                     self._set_online(True)
-                    if self.version == 0:
+                    if self.version == 0 or restarted:  # a full snapshot
                         self.cameras, self.detections, self.events = {}, {}, []
                         self._apply(data)
                         self._broadcast(self.state())
@@ -383,7 +384,7 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         ):
             per_cam.setdefault(cam_id, {})["unique_guests"] = n
         for cam_id, direction, n in d.execute(
-            "SELECT camera_id, direction, count(*) FROM crossings WHERE event_id = %s GROUP BY camera_id, direction", (eid,), fetch="all"
+            "SELECT camera_id, direction, count(*) FROM crossings WHERE event_id = %s AND status = 'confirmed' GROUP BY camera_id, direction", (eid,), fetch="all"
         ):
             per_cam.setdefault(cam_id, {})["entries" if direction == "in" else "exits"] = n
         for cam_id, type_, n in d.execute(
@@ -417,11 +418,14 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
             "yolo_confidence": s.yolo_confidence,
             "detection_fps": s.detection_fps,
             "stream_fps": s.stream_fps,
-            "face_match_threshold": s.face_match_threshold,
-            "outfit_match_threshold": s.outfit_match_threshold,
+            "reid_matcher": "body appearance (OSNet if installed, else colour); no face recognition",
+            "reid_match_threshold": s.reid_match_threshold if s.reid_match_threshold is not None else "default",
+            "reid_new_threshold": s.reid_new_threshold if s.reid_new_threshold is not None else "default",
             "min_track_frames": s.min_track_frames,
+            "min_track_seconds": s.min_track_seconds,
+            "crossing_debounce_seconds": s.crossing_debounce_seconds,
             "retention_days": s.retention_days,
-            "photo_root": s.photo_root,
+            "people_folder": str(events_root(s) / s.event_slug / "People"),
             "cameras_file": s.cameras_file,
             "dashboard_user": s.dashboard_user,
             "redis": bool(s.redis_url),

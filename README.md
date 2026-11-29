@@ -5,11 +5,14 @@ weddings and events.
 
 * **Live count** of people inside, plus the number of **unique guests** (the
   number that matters for catering).
-* **Every guest gets one ID** (`P-0001`, `P-0002`, ...) using face
-  recognition, with outfit recognition when the face isn't visible, so
-  nobody is counted twice, even after leaving and coming back.
-* **One folder per guest, one photo per camera**: the sharpest, most frontal
-  shot of only that person from each camera.
+* **One real person = one guest ID** (`000001`, `000002`, ...) for the whole
+  event, recognised by body and clothing appearance (no face recognition,
+  no names), so nobody is counted twice: not when they stand in view for an
+  hour, walk past again, show up on another camera, or leave and come back.
+* **One folder per guest** (`People/000001/`), with one photo per camera of
+  only that person, plus `metadata.json`. Browse them on the **People** page.
+* **Unsure? Not counted.** A match the system isn't sure about goes to a
+  review queue instead of changing the count.
 * **Survives power cuts**: IDs, counts and photos resume where they stopped.
 * **Keeps photos for 21 days** (configurable), then deletes them.
 * **Live CCTV monitoring**: every camera's live video with AI boxes
@@ -37,15 +40,15 @@ weddings and events.
  │ models.py   YOLO11 person detection         │
  │             ByteTrack (follows each person  │
  │             within one camera)              │
- │             InsightFace (face) + OSNet      │
- │             (outfit) embeddings             │
+ │             OSNet body/clothing re-ID       │
+ │             (colour fallback), no faces     │
  └─────────────────────────────────────────────┘
         │
         ▼
  ┌─────────────────────────────────────────────┐
  │ identity.py match against known guests  ──► │ unique ID per person
  │ counting.py gate-line in/out crossings  ──► │ inside now
- │ photos.py   best crop per person/camera ──► │ photos/<event>/<ID>/<camera>.jpg
+ │ photos.py   best crop per person/camera ──► │ events/<event>/People/<ID>/
  └─────────────────────────────────────────────┘
         │                         │
         ▼                         ▼
@@ -60,8 +63,9 @@ weddings and events.
 
 ### Live camera monitoring
 
-The dashboard has a sidebar: **Dashboard** (the counts), **Cameras**,
-**Guest Directory**, **Detection Logs**, **Analytics**, **Settings**.
+The dashboard has a sidebar: **Current Event** (the counts), **People**
+(one folder per guest, and the review queue), **Cameras**, **Settings**, and
+under "More" **Detection Logs** and **Analytics**.
 
 * **Cameras** shows every camera in a grid (or one at a time, or full
   screen) with its live video, status (ONLINE / CONNECTING / OFFLINE /
@@ -80,17 +84,17 @@ The dashboard has a sidebar: **Dashboard** (the counts), **Cameras**,
 * A camera that drops out is retried automatically (1, 2, 4 ... 30 s) and
   never stops the other cameras or the dashboard.
 
-Three different numbers, never mixed up:
+Different numbers, never mixed up:
 
-* **Detections**: person boxes found in frames (counts every frame).
-* **Camera track** (`PERSON #104`): one person followed by ByteTrack while
-  they stay in one camera's view. Local to that camera; a new number when
-  they come back.
-* **Guest ID** (`P-0012`): the permanent ID from face/outfit
-  re-identification across cameras. A track is shown as a guest only once
-  re-identification has decided: *matched* (same as an earlier guest),
-  *new*, or *uncertain* (close to an earlier guest but below the threshold,
-  so counted as new and flagged in the activity feed).
+* **Unique Guests**: confirmed people (one per folder). The catering number.
+* **Currently Inside**: confirmed guests whose last confirmed move was in
+  (or who were seen on an inside camera since).
+* **Entries / Exits**: confirmed crossings of a gate line by a confirmed
+  guest. One guest can enter several times; that is still one guest.
+* **Total Detections** (technical): person boxes found in frames. Every
+  frame counts, so this is never a number of people.
+* **Camera track** (`PERSON #104`): one person followed by ByteTrack in one
+  camera's view. Local to that camera and never used as a guest ID.
 
 ### Do I need to train a model?
 
@@ -100,34 +104,78 @@ No. Everything uses pretrained models:
 |---|---|---|
 | Find people in a frame | **YOLO11** (Ultralytics, COCO "person" class) | No |
 | Follow a person within a camera | **ByteTrack** | No (not a learned model) |
-| Recognise the same face again | **InsightFace buffalo_l** (RetinaFace + ArcFace) | No |
-| Recognise the same outfit again | **OSNet** person re-ID (MSMT17 weights) | No |
+| Recognise the same person again (body and clothing) | **OSNet** person re-ID (MSMT17 weights) | No |
+
+No face recognition is used. Without OSNet installed, a colour-histogram
+match of head, upper body and lower body is used instead; it works, but it
+is noticeably less accurate (people in similar colours are more often sent
+to review), so install OSNet and its weights for real events.
 
 Fine-tuning YOLO on footage from your own venues is optional later if you see
 missed detections (very crowded halls, unusual camera angles, low light).
 
 ### How duplicates are avoided
 
-1. A new person in a camera gets a temporary track.
-2. As soon as a face is visible, it's compared with every known guest's face.
-   A match reuses that guest's ID.
-3. No face visible: the outfit is compared instead.
-4. Two people visible in the same camera at the same time can never get the
-   same ID.
-5. If the face doesn't match but the outfit does, they're treated as
-   **different people**. Families at weddings often wear matching outfits.
-6. If someone first identified only by outfit later shows a face that
-   matches an existing guest, the two IDs are merged and the count drops by
-   one.
+1. **A camera track is not a person.** A new track must last at least
+   `MIN_TRACK_FRAMES` frames and `MIN_TRACK_SECONDS` seconds and give
+   `MIN_TRACK_SAMPLES` clean (not overlapped, big enough) appearance
+   samples before anything is decided. Brief false detections never become
+   guests.
+2. The decision uses the average of up to 12 samples, never one frame.
+3. That average is compared with every known guest:
+   * similarity ≥ `REID_MATCH_THRESHOLD`: the same guest (same ID, same folder);
+   * below `REID_NEW_THRESHOLD`: a new guest (next number);
+   * in between, or two guests almost equally close: **uncertain**. Not
+     counted, not given a folder, and put in the **review queue** on the
+     People page with its photo and the closest guest.
+4. People visible in the same camera at the same time can never be the same
+   guest, even in matching outfits.
+5. When ByteTrack gives one person a new number mid-walk (same camera, same
+   spot, within 3 s), the person continues.
+6. Two cameras seeing a new person at once: the second waits for the first
+   decision and matches it, so one ID and one folder.
+7. Duplicate boxes on one person (overlap ≥ 70%) count once.
+8. Numbers come from a locked counter row in PostgreSQL, with a unique
+   (event, number) constraint, so two cameras can never get the same number.
 
-Tune `FACE_MATCH_THRESHOLD` and `OUTFIT_MATCH_THRESHOLD` in `.env`: higher
-means stricter (fewer wrong merges, more risk of double-counting).
+The thresholds default per matcher (OSNet 0.70 / 0.55, colour 0.88 / 0.75);
+set `REID_MATCH_THRESHOLD` / `REID_NEW_THRESHOLD` in `.env` to override.
+Higher means stricter: fewer wrong merges, more reviews.
 
-### Two different numbers
+### Entries and exits
 
-* **Unique guests**: distinct IDs for the event. This is the catering number.
-* **Inside now**: entries minus exits at the gate camera(s). Needs at least
-  one camera with `role: gate` covering the entrance.
+* A gate camera has a line; crossing it counts only after the person's feet
+  are clearly on the other side for `CROSSING_CONFIRM_FRAMES` frames in a
+  row. Jitter near the line, or a box jumping when legs are hidden, does
+  not count.
+* Crossings belong to the **guest**, not the track: a guest repeating
+  their last move (in again with no out in between) within
+  `CROSSING_DEBOUNCE_SECONDS` is the same walk seen twice and is ignored.
+* A crossing by a track that isn't confirmed yet waits. If the track is
+  confirmed it is counted; if not (or it is uncertain) it is saved as
+  *unresolved* and not counted. Accepting a review counts it then.
+* Appearing on a camera is not an entry. Being seen on an inside camera
+  marks a guest as inside, but adds no entry.
+
+### People folders
+
+```
+<data>/events/<EVENT_SLUG>/People/000001/person_000001_<camera>.jpg
+                                        /metadata.json
+                          /People/000002/...
+                          /Review/review_<n>.jpg   (uncertain, waiting for review)
+```
+
+* A folder is created only when a person is confirmed. One photo per camera:
+  the best crop of only that person (sharp, large, whole body, not
+  overlapped), replaced only by a clearly better shot.
+* `metadata.json` holds the ID, first/last seen, cameras, status
+  (Inside/Exited/Unknown), entries and exits. PostgreSQL is the source of
+  truth; the file is a copy next to the photos.
+* Merging two guests or deleting one on the People page updates the
+  database and the folders together. Numbers are never reused.
+* `EVENTS_ROOT` sets the folder (default: `events` next to `PHOTO_ROOT`).
+  Photos from older versions are moved into this layout automatically.
 
 ---
 
@@ -260,41 +308,34 @@ HEADCOUNTER_TEST_DATABASE_URL=postgresql://user:pw@localhost/testdb pytest
 
 ## Photos
 
-```
-/var/lib/headcounter/photos/
-  sharma-wedding-2026-12-05/
-    P-0001/
-      entrance.jpg
-      hall.jpg
-      buffet.jpg
-    P-0002/
-      entrance.jpg
-```
+See "People folders" above for the layout. In short:
 
-* One folder per guest, containing only that guest.
-* One photo per camera, replaced only when a clearly better shot comes along
-  (sharper, larger, more frontal face).
+* One folder per confirmed guest, containing only that guest.
+* One photo per camera (`person_000001_entrance.jpg`), replaced only when a
+  clearly better shot comes along (sharper, larger, whole body in view).
 * Crops where another person overlaps the guest are skipped, so photos never
   show two people.
-* The dashboard shows every guest with their photos. To pack an event for
-  upload elsewhere: `python -m headcounter.fotoowl zip --event <slug>`.
+* The People page shows every guest folder with its photos. To pack an
+  event for upload elsewhere: `python -m headcounter.fotoowl zip --event <slug>`.
 
 ---
 
 ## Database
 
-Plain PostgreSQL, no extensions. Face and outfit vectors are stored as
+Plain PostgreSQL, no extensions. Body-appearance vectors are stored as
 `REAL[]` and matched in memory (fast enough for thousands of guests). Schema: [`db/init/001_schema.sql`](db/init/001_schema.sql).
 
 | Table | What it holds |
 |---|---|
 | `events` | One row per wedding/function, and the last person number issued |
 | `cameras` | Cameras used for each event and their role |
-| `persons` | One row per unique guest: ID, first/last seen, merged duplicates |
-| `embeddings` | Face and outfit vectors (512 numbers each) used for recognition |
+| `persons` | One row per confirmed guest: ID (`000001`), number (unique per event), first/last seen, status, entries/exits, merged duplicates |
+| `embeddings` | Body-appearance vectors used for re-identification (which matcher made them is recorded) |
+| `camera_tracks` | Every camera track (ByteTrack number on one camera) and the guest it was linked to, or uncertain/unconfirmed |
+| `identity_matches` | Every identity decision (matched/new/uncertain, similarity), and the review queue (`status = 'pending'`) |
 | `sightings` | Where/when each guest was seen, with zone (e.g. `buffet`) |
 | `photos` | Best photo per guest per camera, with quality score |
-| `crossings` | Every in/out crossing at a gate line |
+| `crossings` | Every in/out crossing at a gate line: confirmed, ignored (debounce) or unresolved (not counted) |
 | `counts` | Count snapshots every few seconds (charts and crash recovery) |
 | `detection_events` | Activity feed history: tracks, guest matches, zones, camera connects/disconnects |
 
@@ -311,7 +352,7 @@ WHERE e.slug = 'sharma-wedding-2026-12-05' AND zone = 'buffet';
 
 `RETENTION_DAYS=21` in `.env` (change to 14–30 as you like). Every night at
 03:30 a scheduled job (`Headcounter-nightly` task on Windows, `headcounter-retention.timer` on Ubuntu) deletes guests not seen for that long:
-their photo folders, face/outfit vectors, sightings and photo records. If
+their People folders, appearance vectors, sightings, photo records and old review items. If
 the machine was off at 03:30 it runs when it's back on.
 
 Preview without deleting: `python -m headcounter.retention --dry-run`.
@@ -326,7 +367,7 @@ Preview without deleting: `python -m headcounter.retention --dry-run`.
 | Machine restarts | Windows: PostgreSQL is a Windows service and Task Scheduler starts the processor and dashboard at boot. Ubuntu: systemd does the same |
 | A service crashes | It's restarted within seconds (a restart loop in `scripts/windows/run.ps1`, or systemd `Restart=always`) |
 | Camera drops / reboots | Each camera reconnects on its own with backoff; other cameras keep working |
-| Losing guest IDs | Every new guest and their face/outfit vectors are committed to PostgreSQL immediately; on restart all known guests are reloaded, so returning guests keep their IDs and numbering continues (`P-0143` → `P-0144`) |
+| Losing guest IDs | Every new guest and their appearance vectors are committed to PostgreSQL immediately; on restart all known guests are reloaded, so returning guests keep their IDs and numbering continues (`000143` → `000144`) |
 | Losing the count | Every crossing is a committed database row; on restart the in/out totals are rebuilt from them. Snapshots every `CHECKPOINT_SECONDS` (5 s) also go to the `counts` table |
 | Half-written photos | Photos are written to a temp file, flushed to disk, then renamed in one step |
 | Redis lost | Redis is optional and only a cache; the dashboard falls back to PostgreSQL |
@@ -358,21 +399,22 @@ are three ways to connect, in `headcounter/fotoowl.py`:
 
 ## Privacy and the law (India, DPDP Act 2023)
 
-This system processes faces, which are personal data. Before using it:
+This system does not use face recognition and stores no names or contact
+details: guests get anonymous, event-only numbers. Photo crops of people are
+still personal data, so before using it:
 
-* **Put up clear signage at every entrance** saying that CCTV with face
-  recognition is used for guest counting, who runs it, how long photos are
+* **Put up clear signage at every entrance** saying that CCTV is used for
+  guest counting, who runs it, how long photos are
   kept, and who to contact to have their photos deleted.
 * **Agree it with your client** (the host) in writing, and with the venue.
-* **Store nothing extra**: the system keeps only photo crops and face/outfit
+* **Store nothing extra**: the system keeps only photo crops and body-appearance
   vectors. No names, phone numbers or other details.
 * **Limit access**: the dashboard and photos require a login. Change the
   generated password, don't expose port 8000 to the internet, and share
   photos only with people who need them.
 * **Delete on time**: keep `RETENTION_DAYS` as short as you need. To delete
-  one guest on request, remove their folder and run
-  `DELETE FROM persons WHERE id = 'P-0123' AND event_id = ...;` (cascades to
-  their vectors, sightings and photo records).
+  one guest on request, open their folder on the People page and press
+  **Delete** (removes their folder, vectors, sightings and photo records).
 * **Children**: the DPDP Act has stricter rules for children's data. Get
   the host's consent covering children at the event.
 
@@ -401,10 +443,12 @@ docker compose up -d --build
 headcounter/
   config.py      settings (.env) and camera YAML
   ingest.py      camera threads, reconnects, video replay
-  models.py      YOLO11 + ByteTrack, InsightFace, OSNet (pretrained)
+  models.py      YOLO11 + ByteTrack, OSNet body re-ID (pretrained)
   identity.py    unique IDs, duplicate avoidance, merges
   counting.py    gate-line in/out, zones
   photos.py      best photo per guest per camera
+  storage.py     People folders on disk (atomic writes)
+  people_api.py  People page and review queue API
   pipeline.py    main loop, camera workers, health, checkpoints
   camera_manager.py  add/edit/remove cameras (cameras.yaml), link masking
   events.py      live hub and activity events

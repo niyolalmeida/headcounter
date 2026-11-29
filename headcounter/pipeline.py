@@ -14,33 +14,120 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .config import CameraConfig, Settings, load_env_file
-from .counting import LineCounter, zone_for
+from pathlib import Path
+
+from .counting import LineCounter, PersonBook, zone_for
 from .events import DetectionEventService, LiveHub
-from .identity import IdentityResolver, MemoryStore
-from .photos import BestShotKeeper, crop
+from .identity import IdentityResolver, MemoryStore, normalize
+from .models import REID_DEFAULTS
+from .photos import BestShotKeeper, crop, overlap_fraction, write_jpeg_atomic
+from .storage import EventStorage, events_root
 
 log = logging.getLogger("headcounter")
 
-FACE_EVERY_N_FRAMES = 5     # face check per tracked person once identified
-OUTFIT_EVERY_N_FRAMES = 10  # outfit embedding refresh once identified
+OUTFIT_EVERY_N_FRAMES = 10  # appearance refresh once a track is confirmed
+PHOTO_EVERY_N_FRAMES = 3    # photo check per confirmed person
+MIN_REID_HEIGHT_PX = 48     # smaller boxes give unreliable appearance vectors
+REID_MAX_OVERLAP = 0.30     # skip appearance samples when someone overlaps the person
+META_SEEN_EVERY = 30.0      # seconds between metadata.json refreshes for "last seen" only
+QUEUE_GROUP_SECONDS = 900   # uncertain tracks this alike (same camera, same closest guest)
+QUEUE_GROUP_SIMILARITY = 0.95  # share one review item
+
+
+def iou(a, b) -> float:
+    x1, y1 = max(a[0], b[0]), max(a[1], b[1])
+    x2, y2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def dedupe_detections(detections, threshold: float = 0.7):
+    """Drop a second box on the same person (two tracks for one body)."""
+    kept = []
+    for d in sorted(detections, key=lambda d: -d.confidence):
+        if all(iou(d.box, k.box) < threshold for k in kept):
+            kept.append(d)
+    return kept
 
 
 class DryRunStore(MemoryStore):
-    """MemoryStore plus no-op activity methods: run without PostgreSQL."""
+    """MemoryStore plus in-memory activity records: run without PostgreSQL."""
 
     event_id = 0
 
+    def __init__(self):
+        super().__init__()
+        self.crossings: list[dict] = []
+        self.matches: list[dict] = []
+        self.tracks: dict[tuple, dict] = {}
+        self.photos: dict[tuple[str, str], str] = {}
+        self.states: dict[str, tuple] = {}
+        self.last_seen: dict[str, float] = {}
+        self.cameras_seen: dict[str, set] = {}
+
     def upsert_camera(self, *a): ...
-    def touch_persons(self, *a): ...
-    def add_sighting(self, *a): ...
-    def add_crossing(self, *a): ...
-    def upsert_photo(self, *a): ...
     def save_counts(self, *a): ...
     def add_detection_event(self, *a): ...
+    def set_review_photo(self, match_id, path):
+        self.matches[match_id - 1]["photo_path"] = path
+
+    def touch_persons(self, last_seen):
+        for pid, t in last_seen.items():
+            self.last_seen[pid] = max(t, self.last_seen.get(pid, 0))
+
+    def add_sighting(self, person_id, camera_id, zone, at):
+        self.cameras_seen.setdefault(person_id, set()).add(camera_id)
+
+    def add_crossing(self, camera_id, person_id, direction, at, status="confirmed", track_ref=None):
+        self.crossings.append({"camera": camera_id, "person": person_id, "direction": direction, "at": at, "status": status})
+
+    def upsert_photo(self, person_id, camera_id, path, *a):
+        self.photos[(person_id, camera_id)] = path
+
+    def update_person_state(self, person_id, status, entries, exits):
+        self.states[person_id] = (status, entries, exits)
+
+    def save_track(self, camera_id, session, track_id, person_id, status, similarity, first_seen, last_seen, frames):
+        key = (camera_id, session, track_id)
+        row = self.tracks.setdefault(key, {"id": len(self.tracks) + 1, "person": None})
+        if row["person"] is None:
+            row.update(person=person_id, status=status)
+        return row["id"]
+
+    def add_identity_match(self, track_ref, camera_id, track_id, decision, method, candidate, similarity, second, status,
+                           resolved_person=None, embedding=None):
+        self.matches.append({"track_ref": track_ref, "camera": camera_id, "track_id": track_id, "decision": decision,
+                             "candidate": candidate, "similarity": similarity, "status": status, "person": resolved_person})
+        return len(self.matches)
+
+    def pending_reviews(self):
+        return sum(1 for m in self.matches if m["status"] == "pending")
+
     def photo_scores(self):
         return []
+
     def last_counts(self):
         return None
+
+    def load_person_states(self):
+        return [(p, *s) for p, s in self.states.items()]
+
+    def person_details(self, person_ids):
+        out = {}
+        for pid in person_ids:
+            if pid not in self.persons:
+                continue
+            status, entries, exits = self.states.get(pid, ("unknown", 0, 0))
+            first = self.persons[pid]["first_seen"]
+            out[pid] = {
+                "person_id": pid, "number": int(pid), "first_seen": first,
+                "last_seen": self.last_seen.get(pid, first), "first_camera": self.persons[pid]["camera"],
+                "status": status, "entries": entries, "exits": exits,
+                "photos": [{"camera": c, "path": p} for (q, c), p in self.photos.items() if q == pid],
+                "cameras": sorted(self.cameras_seen.get(pid, set()) | {self.persons[pid]["camera"]}),
+            }
+        return out
 
 
 @dataclass
@@ -56,9 +143,9 @@ class _CamState:
     total_detections: int = 0     # person boxes found, summed over all analysed frames
     tracks_created: int = 0       # camera-local tracks started (ByteTrack IDs)
     people_now: int = 0           # people in the latest analysed frame
-    guests_seen: set = field(default_factory=set)      # guest IDs identified on this camera
-    guests_matched: set = field(default_factory=set)   # ...of which re-ID matched to an existing guest
-    uncertain: int = 0            # identity decisions flagged as uncertain
+    guests_seen: set = field(default_factory=set)      # confirmed guest IDs seen on this camera
+    guests_matched: set = field(default_factory=set)   # ...recognised as a guest seen before
+    uncertain: int = 0            # tracks whose identity was uncertain (not counted)
     last_analysed_at: float = 0.0
     tracks: dict = field(default_factory=dict)          # track_id -> _TrackInfo
 
@@ -69,9 +156,21 @@ class _TrackInfo:
     last_seen: float
     confidence: float
     zone: str | None = None
-    match: str | None = None        # new | matched | uncertain | merged
+    match: str | None = None        # new | matched | uncertain
     similarity: float | None = None
     last_update_event: float = 0.0
+
+
+@dataclass
+class _TrackData:
+    """Kept until the identity resolver forgets the track (a few seconds after
+    it was last seen): the best crop so far, crossings waiting for the person
+    to be confirmed, and the track's database row."""
+
+    best_img: np.ndarray | None = None
+    best_score: float = -1.0
+    pending_crossings: list = field(default_factory=list)
+    db_ref: int | None = None
 
 
 TRACK_LOST_AFTER = 1.5        # seconds unseen before "left the camera view"
@@ -79,11 +178,12 @@ TRACK_UPDATE_EVERY = 30.0     # seconds between "track updated" events for a lon
 
 
 class Processor:
-    def __init__(self, settings: Settings, cameras: list[CameraConfig], store, tracker, face_embedder, outfit_embedder, publisher=None, exporter=None, clock=time.time, hub: LiveHub | None = None):
+    def __init__(self, settings: Settings, cameras: list[CameraConfig], store, tracker, outfit_embedder,
+                 publisher=None, exporter=None, clock=time.time, hub: LiveHub | None = None,
+                 storage: EventStorage | None = None):
         self.s = settings
         self.store = store
         self.tracker = tracker
-        self.face = face_embedder
         self.outfit = outfit_embedder
         self.publisher = publisher
         self.exporter = exporter
@@ -92,33 +192,49 @@ class Processor:
         self.camera_names: dict[str, str] = {}
         self.events = DetectionEventService(self.hub, store, self.camera_names, clock=clock)
         self.cams: dict[str, _CamState] = {}
+        self.session = f"{int(time.time())}"
+        self.storage = storage or EventStorage(events_root(settings), settings.event_slug)
 
+        kind = getattr(outfit_embedder, "kind", "color")
+        match_t, new_t = REID_DEFAULTS.get(kind, REID_DEFAULTS["color"])
         self.resolver = IdentityResolver(
             store,
-            face_threshold=settings.face_match_threshold,
-            outfit_threshold=settings.outfit_match_threshold,
+            match_threshold=settings.reid_match_threshold if settings.reid_match_threshold is not None else match_t,
+            new_threshold=settings.reid_new_threshold if settings.reid_new_threshold is not None else new_t,
             min_track_frames=settings.min_track_frames,
+            min_track_seconds=settings.min_track_seconds,
+            min_samples=settings.min_track_samples,
         )
-        self.resolver.on_merge = self._on_merge
-        self.photos = BestShotKeeper(settings.photo_root, settings.event_slug, settings.photo_min_height_px, settings.photo_replace_margin)
+        log.info("unique-person matching: %s, same guest >= %.2f, new guest < %.2f, in between = review",
+                 kind, self.resolver.match_threshold, self.resolver.new_threshold)
+        self.photos = BestShotKeeper(self.storage, settings.photo_min_height_px, settings.photo_replace_margin)
         self.photos.load_scores(store.photo_scores())
+        self.book = PersonBook(settings.crossing_debounce_seconds)
+        self.book.restore(store.load_person_states())
+        if self.resolver.unique_count:
+            log.info("restored %d confirmed guests (inside %d, entries %d, exits %d)",
+                     self.resolver.unique_count, self.book.inside, self.book.entries, self.book.exits)
 
-        # Restore counts after a restart / power cut.
-        restored = store.last_counts()
-        self.base_in, self.base_out = restored if restored else (0, 0)
-        if restored:
-            log.info("restored counts: in=%d out=%d, %d known guests", *restored, self.resolver.unique_count)
-
+        self.track_data: dict[tuple[str, int], _TrackData] = {}
         self._last_seen: dict[str, float] = {}
         self._last_sighting: dict[tuple[str, str, str | None], float] = {}
         self._last_checkpoint = 0.0
+        self._dirty: set[str] = set()                 # metadata.json to rewrite now
+        self._meta_written: dict[str, float] = {}
+        self._sync_id = store.max_embedding_id() if hasattr(store, "max_embedding_id") else 0
+        self._pending_reviews = store.pending_reviews() if hasattr(store, "pending_reviews") else 0
+        self._queued: list = []  # recent review items: (id, camera, candidate, vector, time)
         for c in cameras:
             self.add_camera(c)
 
     # -- camera list (changes while running, from the dashboard) -------------------
+    def _make_counter(self, c: CameraConfig) -> LineCounter | None:
+        if c.role != "gate" or not c.line:
+            return None
+        return LineCounter(tuple(c.line[0]), tuple(c.line[1]), c.in_side, confirm_frames=self.s.crossing_confirm_frames)
+
     def add_camera(self, c: CameraConfig) -> None:
-        counter = LineCounter(tuple(c.line[0]), tuple(c.line[1]), c.in_side) if c.role == "gate" and c.line else None
-        self.cams[c.id] = _CamState(c, counter)
+        self.cams[c.id] = _CamState(c, self._make_counter(c))
         self.camera_names[c.id] = c.name or c.id
         self.store.upsert_camera(c.id, c.name, c.role)
 
@@ -131,37 +247,32 @@ class Processor:
         st.cam = c
         self.camera_names[c.id] = c.name or c.id
         if (old.role, old.line, old.in_side) != (c.role, c.line, c.in_side):
-            # New entry line: keep the counts made so far.
-            if st.counter:
-                self.base_in += st.counter.count_in
-                self.base_out += st.counter.count_out
-            st.counter = LineCounter(tuple(c.line[0]), tuple(c.line[1]), c.in_side) if c.role == "gate" and c.line else None
+            st.counter = self._make_counter(c)  # entries already counted are kept per person
         self.store.upsert_camera(c.id, c.name, c.role)
 
     def remove_camera(self, camera_id: str) -> None:
-        st = self.cams.pop(camera_id, None)
-        if st and st.counter:
-            self.base_in += st.counter.count_in
-            self.base_out += st.counter.count_out
+        self.cams.pop(camera_id, None)
         self.hub.remove_camera(camera_id)
 
     # -- counts ------------------------------------------------------------------
     @property
     def total_in(self) -> int:
-        return self.base_in + sum(c.counter.count_in for c in self.cams.values() if c.counter)
+        return self.book.entries
 
     @property
     def total_out(self) -> int:
-        return self.base_out + sum(c.counter.count_out for c in self.cams.values() if c.counter)
+        return self.book.exits
 
     def snapshot(self, streams: dict | None = None) -> dict:
         return {
             "event": self.s.event_slug,
             "event_name": self.s.event_name,
-            "inside": max(0, self.total_in - self.total_out),
-            "total_in": self.total_in,
-            "total_out": self.total_out,
             "unique_guests": self.resolver.unique_count,
+            "inside": self.book.inside,
+            "total_in": self.book.entries,
+            "total_out": self.book.exits,
+            "total_detections": sum(st.total_detections for st in self.cams.values()),
+            "pending_review": self._pending_reviews,
             "cameras": {
                 cid: {
                     "name": st.cam.name or cid,
@@ -196,6 +307,7 @@ class Processor:
         if now - st._fps_t >= 2:
             st.fps = st._fps_n / (now - st._fps_t)
             st._fps_t, st._fps_n = now, 0
+        detections = dedupe_detections(detections)
         st.total_detections += len(detections)
         st.people_now = len(detections)
         st.last_analysed_at = now
@@ -211,33 +323,44 @@ class Processor:
                 st.tracks_created += 1
                 self.events.emit("track_created", camera_id, track_id=d.track_id, confidence=d.confidence, detail=f"track #{d.track_id}", at=now)
             info.last_seen, info.confidence = now, d.confidence
+            td = self.track_data.setdefault((camera_id, d.track_id), _TrackData())
+            others = [b for j, b in enumerate(boxes) if j != i]
+            nbox = (d.box[0] / w, d.box[1] / h, d.box[2] / w, d.box[3] / h)
 
-            person_crop = crop(image, d.box, pad=0.0)
-            pid = None
-            face = None
-            if person_crop.size:
-                known = self._track_person(camera_id, d.track_id)
-                if self.face is not None and person_crop.shape[0] >= 80 and (known is None or st.frames % FACE_EVERY_N_FRAMES == 0):
-                    face = self.face(person_crop)
-                outfit = None
-                if known is None or st.frames % OUTFIT_EVERY_N_FRAMES == 0:
-                    outfit = self.outfit(person_crop)
-                pid = self.resolver.observe(
-                    camera_id, d.track_id, now,
-                    face=face.embedding if face else None,
-                    outfit=outfit,
-                    visible=visible,
-                )
-                self._report_decision(st, camera_id, d, info, now)
+            # Appearance sample, only from a clean view of this one person.
+            known = self.resolver.track(camera_id, d.track_id)
+            confirmed = known is not None and known.state == "resolved"
+            clean = (d.box[3] - d.box[1]) >= MIN_REID_HEIGHT_PX and not any(overlap_fraction(d.box, o) > REID_MAX_OVERLAP for o in others)
+            appearance = None
+            if clean and (not confirmed or st.frames % OUTFIT_EVERY_N_FRAMES == 0):
+                person_crop = crop(image, d.box, pad=0.0)
+                if person_crop.size:
+                    appearance = self.outfit(person_crop)
+            pid = self.resolver.observe(camera_id, d.track_id, now, appearance=appearance, visible=visible, box=nbox)
+
+            # Best photo: kept with the track until the person is confirmed.
+            if pid is None or st.frames % PHOTO_EVERY_N_FRAMES == 0:
+                cand = self.photos.candidate(image, d.box, others)
+                if cand is not None and pid is None and cand[1] > td.best_score:
+                    td.best_img, td.best_score = cand
+                elif cand is not None and pid is not None:
+                    self._save_photo(pid, camera_id, *cand)
+
+            dec = self.resolver.pop_decision(camera_id, d.track_id)
+            if dec:
+                self._on_decision(st, camera_id, d, info, td, dec, now)
+                pid = self.resolver.track(camera_id, d.track_id).person_id
 
             foot = (((d.box[0] + d.box[2]) / 2) / w, d.box[3] / h)
             if st.counter is not None:
                 direction = st.counter.update(d.track_id, foot, now)
                 if direction:
-                    self.store.add_crossing(camera_id, pid, direction, now)
-                    log.info("%s %s at %s", pid or f"track {d.track_id}", direction.upper(), camera_id)
-                    self.events.emit("line_crossed", camera_id, track_id=d.track_id, person_id=pid,
-                                     confidence=d.confidence, detail="IN" if direction == "in" else "OUT", at=now)
+                    if pid:
+                        self._person_crossing(camera_id, d.track_id, pid, direction, now, td, d.confidence)
+                    else:
+                        td.pending_crossings.append((direction, now, d.confidence))
+                        self.events.emit("line_crossed", camera_id, track_id=d.track_id, confidence=d.confidence,
+                                         detail=f"{'IN' if direction == 'in' else 'OUT'} by track #{d.track_id}, waiting for the person to be confirmed", at=now)
 
             zone = zone_for(foot, st.cam.zones) if st.cam.zones else None
             if zone != info.zone:
@@ -253,10 +376,10 @@ class Processor:
             people.append({
                 "track_id": d.track_id,
                 "person_id": pid,
-                "match": info.match,
+                "match": info.match if pid or info.match == "uncertain" else None,
                 "similarity": info.similarity,
                 "confidence": round(float(d.confidence), 3),
-                "box": [round(d.box[0] / w, 4), round(d.box[1] / h, 4), round(d.box[2] / w, 4), round(d.box[3] / h, 4)],
+                "box": [round(v, 4) for v in nbox],
                 "zone": zone,
             })
 
@@ -264,20 +387,12 @@ class Processor:
                 continue
             st.guests_seen.add(pid)
             self._last_seen[pid] = now
+            if st.cam.role == "roaming" and self.book.seen_inside(pid, now):
+                self._save_state(pid)
             skey = (pid, camera_id, zone)
             if now - self._last_sighting.get(skey, 0) >= self.s.sighting_interval_seconds:
                 self._last_sighting[skey] = now
                 self.store.add_sighting(pid, camera_id, zone, now)
-
-            # Photo: try when we've just looked at the face (frontal score known),
-            # or every few frames for people whose face is not visible.
-            if face is not None or st.frames % FACE_EVERY_N_FRAMES == 0:
-                others = [b for j, b in enumerate(boxes) if j != i]
-                res = self.photos.consider(pid, camera_id, image, d.box, others, face.frontal if face else None)
-                if res:
-                    self.store.upsert_photo(res.person_id, res.camera_id, res.path, res.score, res.width, res.height)
-                    if self.exporter:
-                        self.exporter.on_photo(res.person_id, res.camera_id, res.path, res.score)
 
         self._expire_tracks(camera_id, now)
         self.hub.publish_detections(camera_id, {
@@ -289,31 +404,65 @@ class Processor:
             "people": people,
         })
 
-    def _report_decision(self, st: _CamState, camera_id: str, d, info: _TrackInfo, now: float) -> None:
-        dec = self.resolver.pop_decision(camera_id, d.track_id)
-        if not dec:
-            return
-        info.match = dec["result"]
-        info.similarity = dec.get("similarity")
-        pid = dec["person_id"]
-        how = f"{dec.get('method')} similarity {dec.get('similarity')}" if dec.get("method") else ""
-        if dec["result"] == "matched":
-            st.guests_matched.add(pid)
-            self.events.emit("guest_matched", camera_id, track_id=d.track_id, person_id=pid,
-                             confidence=dec.get("similarity"), detail=f"track #{d.track_id} is {pid} ({how})", extra=dec, at=now)
-        elif dec["result"] == "uncertain":
-            st.uncertain += 1
-            self.events.emit("match_uncertain", camera_id, track_id=d.track_id, person_id=pid,
-                             confidence=dec.get("similarity"),
-                             detail=f"track #{d.track_id} looks like {dec.get('candidate')} ({how}) but below the threshold; counted as {pid}",
-                             extra=dec, at=now)
-        elif dec["result"] == "merged":
-            st.guests_matched.add(pid)
-            self.events.emit("guest_merged", camera_id, track_id=d.track_id, person_id=pid, confidence=dec.get("similarity"),
-                             detail=f"{dec.get('merged_from')} was {pid} ({how})", extra=dec, at=now)
+    def _save_photo(self, pid: str, camera_id: str, img: np.ndarray, score: float) -> None:
+        res = self.photos.save(pid, camera_id, img, score)
+        if res:
+            self.store.upsert_photo(res.person_id, res.camera_id, res.path, res.score, res.width, res.height)
+            self._dirty.add(pid)
+            if self.exporter:
+                self.exporter.on_photo(res.person_id, res.camera_id, res.path, res.score)
+
+    def _save_state(self, pid: str) -> None:
+        p = self.book.get(pid)
+        self.store.update_person_state(pid, p.status, p.entries, p.exits)
+        self._dirty.add(pid)
+
+    def _person_crossing(self, camera_id: str, track_id: int, pid: str, direction: str, at: float, td: _TrackData, conf) -> None:
+        result = self.book.crossing(pid, direction, at)
+        self.store.add_crossing(camera_id, pid, direction, at, result, td.db_ref)
+        word = "Entry" if direction == "in" else "Exit"
+        if result == "confirmed":
+            self._save_state(pid)
+            log.info("%s %s at %s", pid, direction.upper(), camera_id)
+            self.events.emit("entry_confirmed" if direction == "in" else "exit_confirmed", camera_id, track_id=track_id,
+                             person_id=pid, confidence=conf, detail=f"{pid} (track #{track_id})", at=at)
         else:
+            self.events.emit("crossing_ignored", camera_id, track_id=track_id, person_id=pid, confidence=conf,
+                             detail=f"{word.lower()} by {pid} within {int(self.book.debounce)} s of the last one", at=at)
+
+    def _on_decision(self, st: _CamState, camera_id: str, d, info: _TrackInfo, td: _TrackData, dec: dict, now: float) -> None:
+        tr = self.resolver.track(camera_id, d.track_id)
+        result = dec["result"]
+        info.match = result
+        info.similarity = dec.get("similarity")
+        if result == "uncertain":
+            st.uncertain += 1
+            self.events.emit("match_uncertain", camera_id, track_id=d.track_id, confidence=dec.get("similarity"),
+                             detail=f"track #{d.track_id} might be {dec.get('candidate')} (similarity {dec.get('similarity')}); "
+                                    "not counted, collecting more evidence", extra=dec, at=now)
+            return
+        pid = dec["person_id"]
+        td.db_ref = self.store.save_track(camera_id, self.session, d.track_id, pid, result, dec.get("similarity"),
+                                          tr.first_seen, now, tr.frames)
+        self.store.add_identity_match(td.db_ref, camera_id, d.track_id, result, dec.get("method"),
+                                      pid if result == "matched" else tr.candidate, dec.get("similarity"),
+                                      dec.get("second_similarity"), "auto", resolved_person=pid)
+        if result == "new":
+            self.storage.ensure_person(pid)
             self.events.emit("guest_new", camera_id, track_id=d.track_id, person_id=pid,
-                             detail=f"track #{d.track_id} -> {pid}", extra=dec, at=now)
+                             detail=f"{pid} (track #{d.track_id})", extra=dec, at=now)
+        else:
+            st.guests_matched.add(pid)
+            how = "same spot a moment later" if dec.get("method") == "continuity" else f"appearance similarity {dec.get('similarity')}"
+            self.events.emit("guest_matched", camera_id, track_id=d.track_id, person_id=pid, confidence=dec.get("similarity"),
+                             detail=f"track #{d.track_id} is {pid} ({how})", extra=dec, at=now)
+        self._dirty.add(pid)
+        if td.best_img is not None:
+            self._save_photo(pid, camera_id, td.best_img, td.best_score)
+            td.best_img, td.best_score = None, -1.0
+        for direction, at, conf in td.pending_crossings:
+            self._person_crossing(camera_id, d.track_id, pid, direction, at, td, conf)
+        td.pending_crossings.clear()
 
     def _expire_tracks(self, camera_id: str, now: float) -> None:
         st = self.cams.get(camera_id)
@@ -321,9 +470,66 @@ class Processor:
             return
         for tid in [t for t, info in st.tracks.items() if now - info.last_seen > TRACK_LOST_AFTER]:
             info = st.tracks.pop(tid)
-            pid = self._track_person(camera_id, tid)
+            tr = self.resolver.track(camera_id, tid)
+            pid = tr.person_id if tr else None
             self.events.emit("track_lost", camera_id, track_id=tid, person_id=pid,
-                             detail=f"track #{tid} after {max(1, int(info.last_seen - info.first_seen))} s", at=now)
+                             detail=f"track #{tid} after {max(1, int(info.last_seen - info.first_seen))} s"
+                                    + ("" if pid else " (not confirmed as a person)"), at=now)
+
+    def _end_tracks(self, now: float) -> None:
+        """Tracks the resolver has forgotten: finish their records. Uncertain
+        ones go to the review queue; their crossings stay unresolved."""
+        for tr in self.resolver.end_stale_tracks(now):
+            td = self.track_data.pop((tr.camera_id, tr.track_id), None) or _TrackData()
+            if tr.state == "resolved" and tr.person_id:
+                if td.db_ref:
+                    self.store.save_track(tr.camera_id, self.session, tr.track_id, tr.person_id, "matched",
+                                          None, tr.first_seen, tr.last_seen, tr.frames)
+                continue
+            if tr.state == "uncertain":
+                ref = self.store.save_track(tr.camera_id, self.session, tr.track_id, None, "uncertain", tr.similarity,
+                                            tr.first_seen, tr.last_seen, tr.frames)
+                emb = tr.embedding()
+                same = self._same_as_queued(tr, emb, now)
+                if same is not None and not td.pending_crossings:
+                    # The same look-alike again (e.g. a new track number for
+                    # someone standing still): one review item is enough.
+                    log.info("track #%s on %s looks like review #%s again; not queued twice", tr.track_id, tr.camera_id, same)
+                    continue
+                mid = self.store.add_identity_match(ref, tr.camera_id, tr.track_id, "uncertain", "appearance", tr.candidate,
+                                                    tr.similarity, tr.second_similarity, "pending", embedding=emb)
+                if emb is not None:
+                    self._queued.append((mid, tr.camera_id, tr.candidate, normalize(emb), now))
+                if td.best_img is not None:
+                    path = self.storage.review_path(mid)
+                    write_jpeg_atomic(path, td.best_img)
+                    self.store.set_review_photo(mid, str(path))
+                self._pending_reviews += 1
+                self.events.emit("review_queued", tr.camera_id, track_id=tr.track_id, confidence=tr.similarity,
+                                 detail=f"track #{tr.track_id} might be {tr.candidate}; not counted until reviewed on the People page",
+                                 at=now)
+            elif tr.frames >= self.resolver.min_track_frames or td.pending_crossings:
+                ref = self.store.save_track(tr.camera_id, self.session, tr.track_id, None, "unconfirmed", None,
+                                            tr.first_seen, tr.last_seen, tr.frames)
+            else:
+                continue  # a brief flicker: nothing to record
+            for direction, at, conf in td.pending_crossings:
+                self.store.add_crossing(tr.camera_id, None, direction, at, "unresolved", ref)
+                self.events.emit("crossing_unresolved", tr.camera_id, track_id=tr.track_id, confidence=conf,
+                                 detail=f"{'in' if direction == 'in' else 'out'} by track #{tr.track_id}, person not confirmed; not counted",
+                                 at=now)
+
+    def _same_as_queued(self, tr, emb, now: float):
+        """A review item queued in the last 15 minutes for the same camera,
+        candidate and look, if any."""
+        self._queued = [q for q in self._queued if now - q[4] < QUEUE_GROUP_SECONDS]
+        if emb is None:
+            return None
+        v = normalize(emb)
+        for mid, cam, cand, vec, _ in self._queued:
+            if cam == tr.camera_id and cand == tr.candidate and vec.shape == v.shape and float(vec @ v) >= QUEUE_GROUP_SIMILARITY:
+                return mid
+        return None
 
     def preview(self, camera_id: str, image: np.ndarray, now: float) -> None:
         """AI switched off for this camera: video only, no boxes."""
@@ -334,37 +540,104 @@ class Processor:
         self.hub.publish_detections(camera_id, {"camera_id": camera_id, "at": now, "width": w, "height": h,
                                                 "frame": 0, "people": [], "detection": False})
 
-    def _track_person(self, camera_id: str, track_id: int) -> str | None:
-        tr = self.resolver._tracks.get((camera_id, track_id))
-        return tr.person_id if tr else None
+    # -- changes made on the People page -------------------------------------------
+    def sync_identity(self) -> None:
+        if not hasattr(self.store, "identity_changes"):
+            return
+        self._sync_id, embs, merges, active = self.store.identity_changes(self._sync_id)
+        known = self.resolver.persons()
+        removed = []
+        for source, target in merges:
+            if source in known:
+                log.info("%s was merged into %s on the People page", source, target)
+                self.book.merge(source, target)
+                self.photos.forget(source)
+                removed.append(source)
+        for pid in known - active - {s for s, _ in merges}:
+            log.info("%s was deleted on the People page", pid)
+            self.book.remove(pid)
+            self.photos.forget(pid)
+            removed.append(pid)
+        for pid in removed:
+            # A photo saved in the moment before this was noticed must not
+            # bring the folder back.
+            self.storage.remove_person(pid)
+            self._dirty.discard(pid)
+            self._last_seen.pop(pid, None)
+        for pid in active - known:
+            self.book.get(pid)
+        self.resolver.apply_changes(embs, merges, active)
+        if hasattr(self.store, "load_person_states"):
+            self.book.restore(self.store.load_person_states())
+        if hasattr(self.store, "photo_scores"):
+            self.photos.load_scores(self.store.photo_scores())
+        if hasattr(self.store, "pending_reviews"):
+            self._pending_reviews = self.store.pending_reviews()
 
-    def _on_merge(self, source: str, target: str) -> None:
-        log.info("merged duplicate %s into %s", source, target)
-        for res in self.photos.merge(source, target):
-            self.store.upsert_photo(res.person_id, res.camera_id, res.path, res.score, res.width, res.height)
+    def write_metadata(self, now: float) -> None:
+        due = set(self._dirty)
+        due |= {p for p, t in self._last_seen.items() if now - self._meta_written.get(p, 0) >= META_SEEN_EVERY}
+        self._dirty.clear()
+        if not due or not hasattr(self.store, "person_details"):
+            return
+        for pid, info in self.store.person_details(sorted(due)).items():
+            try:
+                self.storage.ensure_person(pid)
+                self.storage.write_metadata(pid, metadata_document(info, self.s.event_slug, self.s.event_name))
+                self._meta_written[pid] = now
+            except OSError as exc:
+                log.warning("could not write metadata for %s: %s", pid, exc)
 
     # -- periodic -----------------------------------------------------------------------
     def maybe_checkpoint(self, now: float, streams: dict | None = None, force: bool = False) -> None:
         if not force and now - self._last_checkpoint < self.s.checkpoint_seconds:
             return
         self._last_checkpoint = now
+        self._end_tracks(now if not force else now + self.resolver.track_timeout + 1)
+        try:
+            self.sync_identity()
+        except Exception as exc:  # noqa: BLE001 - never stop counting for this
+            log.warning("could not read People page changes: %s", exc)
         self.store.touch_persons(dict(self._last_seen))
+        self.write_metadata(now)
         self._last_seen.clear()
         snap = self.snapshot(streams)
         self.store.save_counts(
             snap["inside"], snap["total_in"], snap["total_out"], snap["unique_guests"],
-            {"cameras": snap["cameras"], "event_name": snap["event_name"]},
+            {"cameras": snap["cameras"], "event_name": snap["event_name"],
+             "total_detections": snap["total_detections"], "pending_review": snap["pending_review"]},
         )
         if self.publisher:
             self.publisher.publish(snap)
-        self.hub.set_summary({k: snap[k] for k in ("event", "event_name", "inside", "total_in", "total_out", "unique_guests", "updated_at")})
-        self.resolver.end_stale_tracks(now)
+        self.hub.set_summary({k: snap[k] for k in ("event", "event_name", "inside", "total_in", "total_out", "unique_guests",
+                                                   "total_detections", "pending_review", "updated_at")})
         for cid, st in self.cams.items():
             if st.counter:
                 st.counter.prune(now)
             self._expire_tracks(cid, now)
         cutoff = now - 3600
         self._last_sighting = {k: v for k, v in self._last_sighting.items() if v > cutoff}
+
+
+def metadata_document(info: dict, event_slug: str, event_name: str) -> dict:
+    from datetime import datetime, timezone
+
+    def iso(t):
+        return datetime.fromtimestamp(float(t), tz=timezone.utc).isoformat() if t else None
+
+    return {
+        "person_id": info["person_id"],
+        "event": event_slug,
+        "event_name": event_name,
+        "first_detected": iso(info["first_seen"]),
+        "last_detected": iso(info["last_seen"]),
+        "cameras": info["cameras"],
+        "status": info["status"],
+        "confirmed_entries": info["entries"],
+        "confirmed_exits": info["exits"],
+        "photos": [{"camera": p["camera"], "file": Path(p["path"]).name} for p in info["photos"]],
+        "note": "Anonymous event guest. No name, contact details or face data are stored.",
+    }
 
 
 class CameraHealthService:
@@ -490,7 +763,7 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
     from .fotoowl import FotoOwlExporter
     from .ingest import CameraStream
     from .live import LivePublisher
-    from .models import FaceEmbedder, OutfitEmbedder, make_tracker
+    from .models import OutfitEmbedder, make_tracker
 
     manager = CameraManager(settings.cameras_file)
     try:
@@ -510,19 +783,21 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
         db = Database(settings.database_url)
         db.apply_schema()
         store = PostgresStore(db, settings.event_slug, settings.event_name)
+        from .storage import migrate_legacy_photos
+
+        try:
+            migrate_legacy_photos(db, events_root(settings))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("could not move old photos into the People folders: %s", exc)
 
     tracker = make_tracker(settings.yolo_model, settings.device, settings.yolo_confidence)
-    try:
-        face = FaceEmbedder(settings.device, models_dir=settings.models_dir)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("face recognition unavailable (%s); using outfit matching only", exc)
-        face = None
     outfit = OutfitEmbedder(settings.device, settings.osnet_weights)
+    store.embedding_model = outfit.kind
     publisher = None if dry_run else LivePublisher(settings.redis_url, settings.event_slug)
     exporter = FotoOwlExporter(settings.fotoowl_export_dir, settings.event_slug, settings.fotoowl_webhook_url, settings.fotoowl_webhook_secret, settings.fotoowl_api_key)
 
     hub = LiveHub()
-    proc = Processor(settings, cameras, store, tracker, face, outfit, publisher, exporter, hub=hub)
+    proc = Processor(settings, cameras, store, tracker, outfit, publisher, exporter, hub=hub)
     health = CameraHealthService(proc)
     workers = CameraWorkers(CameraStream)
     workers.apply(cameras)

@@ -158,8 +158,8 @@ if ($gpuKind -eq "nvidia") {
 & $venvPy -m pip install "ultralytics>=8.3" "lap>=0.5.12" "supervision>=0.25,<0.27" onnx onnxslim
 if ($LASTEXITCODE -ne 0) { throw "Installing the person detector failed." }
 
-# Face recognition. insightface sometimes needs Microsoft's C++ build tools on Windows.
-# Only one ONNX Runtime build may be installed at a time (fixed again at the end).
+# ONNX Runtime runs the detector on AMD/Intel (DirectML). Only one ONNX
+# Runtime build may be installed at a time (fixed again at the end).
 $onnx = @{ "nvidia" = "onnxruntime-gpu"; "amd" = "onnxruntime-directml"; "cpu" = "onnxruntime" }[$gpuKind]
 function Use-OnlyOnnx {
     foreach ($other in @("onnxruntime", "onnxruntime-gpu", "onnxruntime-directml") | Where-Object { $_ -ne $onnx }) {
@@ -168,19 +168,11 @@ function Use-OnlyOnnx {
     & $venvPy -m pip install --force-reinstall --no-deps $onnx
 }
 Use-OnlyOnnx
-& $venvPy -m pip install "insightface>=0.7.3" $onnx
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "    Installing C++ build tools needed by face recognition (large download)..." -ForegroundColor Yellow
-    winget install -e --id Microsoft.VisualStudio.2022.BuildTools --accept-package-agreements --accept-source-agreements `
-        --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-    & $venvPy -m pip install "insightface>=0.7.3" $onnx
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "    Face recognition could not be installed. The app will work using outfit matching only." -ForegroundColor Red
-    }
-}
-# Outfit re-ID (optional)
+# Face recognition is no longer used; remove it if an older version installed it.
+try { $null = & $venvPy -m pip uninstall -y insightface 2>&1 } catch { }
+# Body/clothing re-ID (OSNet). Strongly recommended: much better than the colour fallback.
 & $venvPy -m pip install "torchreid @ git+https://github.com/KaiyangZhou/deep-person-reid.git"
-if ($LASTEXITCODE -ne 0) { Write-Host "    OSNet not installed; colour-based outfit matching will be used." -ForegroundColor Yellow }
+if ($LASTEXITCODE -ne 0) { Write-Host "    OSNet not installed; colour-based matching will be used (less accurate)." -ForegroundColor Yellow }
 
 Step "Database tables"
 & $venvPy -c "from headcounter.config import load_env_file, Settings; load_env_file(); from headcounter.db import Database; Database(Settings().database_url).apply_schema(); print('    ok')"

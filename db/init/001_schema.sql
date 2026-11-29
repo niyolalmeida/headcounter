@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS events (
     name            TEXT NOT NULL,
     started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     ended_at        TIMESTAMPTZ,
-    -- Last person number handed out (P-0001 ...). Updated in the same
+    -- Last person number handed out (000001 ...). Updated in the same
     -- transaction that creates the person, so it survives power cuts.
     next_person_seq INTEGER NOT NULL DEFAULT 0
 );
@@ -21,10 +21,11 @@ CREATE TABLE IF NOT EXISTS cameras (
     PRIMARY KEY (event_id, id)
 );
 
--- One row per unique guest. No names or contact details are stored.
+-- One row per confirmed unique guest. Anonymous: no names, contact details
+-- or face data. id is the 6-digit folder number (000001), unique per event.
 CREATE TABLE IF NOT EXISTS persons (
     event_id      INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
-    id            TEXT NOT NULL,                 -- e.g. P-0001
+    id            TEXT NOT NULL,                 -- e.g. 000001
     first_seen    TIMESTAMPTZ NOT NULL,
     last_seen     TIMESTAMPTZ NOT NULL,
     first_camera  TEXT NOT NULL,
@@ -33,7 +34,9 @@ CREATE TABLE IF NOT EXISTS persons (
 );
 CREATE INDEX IF NOT EXISTS persons_last_seen_idx ON persons (last_seen);
 
--- Face (ArcFace) and outfit (OSNet) vectors used to recognise returning guests.
+-- Body-appearance vectors (OSNet, or colour histograms) used to recognise
+-- returning guests. kind is always 'outfit' now; old face vectors are deleted
+-- below because face recognition is no longer used.
 CREATE TABLE IF NOT EXISTS embeddings (
     id          BIGSERIAL PRIMARY KEY,
     event_id    INTEGER NOT NULL,
@@ -117,3 +120,85 @@ CREATE TABLE IF NOT EXISTS detection_events (
 );
 CREATE INDEX IF NOT EXISTS detection_events_event_time_idx ON detection_events (event_id, at DESC);
 CREATE INDEX IF NOT EXISTS detection_events_at_idx ON detection_events (at);
+
+
+-- ---------------------------------------------------------------------------
+-- Unique-person upgrade (safe to run on an existing database).
+-- ---------------------------------------------------------------------------
+
+-- Old person IDs P-0001 become 000001 (photos, sightings and embeddings
+-- follow through ON UPDATE CASCADE).
+UPDATE crossings SET person_id = lpad(substring(person_id from 3), 6, '0') WHERE person_id ~ '^P-[0-9]+$';
+UPDATE detection_events SET person_id = lpad(substring(person_id from 3), 6, '0') WHERE person_id ~ '^P-[0-9]+$';
+UPDATE persons SET merged_into = lpad(substring(merged_into from 3), 6, '0') WHERE merged_into ~ '^P-[0-9]+$';
+UPDATE persons SET id = lpad(substring(id from 3), 6, '0') WHERE id ~ '^P-[0-9]+$';
+
+-- No face recognition: remove stored face vectors.
+DELETE FROM embeddings WHERE kind = 'face';
+
+-- Which matcher made each vector (osnet / color): they can't be compared.
+ALTER TABLE embeddings ADD COLUMN IF NOT EXISTS model TEXT;
+
+ALTER TABLE persons ADD COLUMN IF NOT EXISTS seq INTEGER;
+UPDATE persons SET seq = id::integer WHERE seq IS NULL AND id ~ '^[0-9]+$';
+-- inside / exited / unknown, from confirmed entry and exit crossings.
+ALTER TABLE persons ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE persons ADD COLUMN IF NOT EXISTS entries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE persons ADD COLUMN IF NOT EXISTS exits INTEGER NOT NULL DEFAULT 0;
+DO $$ BEGIN
+  ALTER TABLE persons ADD CONSTRAINT persons_status_check CHECK (status IN ('inside', 'exited', 'unknown'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- One number per person per event, never reused: duplicate protection.
+CREATE UNIQUE INDEX IF NOT EXISTS persons_event_seq_key ON persons (event_id, seq);
+
+-- One row per camera-local track (ByteTrack ID). session separates processor
+-- runs, because track numbers start again after a restart. A track is linked
+-- to at most one person: one track can never create two guests.
+CREATE TABLE IF NOT EXISTS camera_tracks (
+    id          BIGSERIAL PRIMARY KEY,
+    event_id    INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    camera_id   TEXT NOT NULL,
+    session     TEXT NOT NULL,
+    track_id    INTEGER NOT NULL,
+    person_id   TEXT,
+    status      TEXT NOT NULL CHECK (status IN ('matched', 'new', 'uncertain', 'unconfirmed', 'dismissed')),
+    similarity  REAL,
+    first_seen  TIMESTAMPTZ NOT NULL,
+    last_seen   TIMESTAMPTZ NOT NULL,
+    frames      INTEGER NOT NULL DEFAULT 0,
+    -- person_id is cleared by the app when a person is deleted or merged.
+    UNIQUE (event_id, camera_id, session, track_id)
+);
+CREATE INDEX IF NOT EXISTS camera_tracks_person_idx ON camera_tracks (event_id, person_id);
+
+-- Every identity decision for a track (audit trail), and the review queue:
+-- status 'pending' = the system wasn't sure whether this is a known guest,
+-- so it was NOT counted until someone reviews it.
+CREATE TABLE IF NOT EXISTS identity_matches (
+    id                BIGSERIAL PRIMARY KEY,
+    event_id          INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    track_ref         BIGINT REFERENCES camera_tracks(id) ON DELETE SET NULL,
+    camera_id         TEXT NOT NULL,
+    track_id          INTEGER NOT NULL,
+    decision          TEXT NOT NULL CHECK (decision IN ('matched', 'new', 'uncertain')),
+    method            TEXT,
+    candidate_person  TEXT,
+    similarity        REAL,
+    second_similarity REAL,
+    status            TEXT NOT NULL CHECK (status IN ('auto', 'pending', 'accepted', 'new_person', 'dismissed')),
+    resolved_person   TEXT,
+    embedding         REAL[],
+    photo_path        TEXT,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved_at       TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS identity_matches_pending_idx ON identity_matches (event_id, status) WHERE status = 'pending';
+
+-- Crossings: only 'confirmed' ones count as entries/exits. 'ignored' = a
+-- repeat within the debounce time; 'unresolved' = a track that crossed but
+-- was never confirmed as a person.
+ALTER TABLE crossings ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'confirmed';
+ALTER TABLE crossings ADD COLUMN IF NOT EXISTS track_ref BIGINT REFERENCES camera_tracks(id) ON DELETE SET NULL;
+DO $$ BEGIN
+  ALTER TABLE crossings ADD CONSTRAINT crossings_status_check CHECK (status IN ('confirmed', 'ignored', 'unresolved'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;

@@ -1,9 +1,10 @@
 """Deletes guest photos and data older than RETENTION_DAYS (default 21).
 
-Removes, for every guest last seen before the cutoff: their photo folder,
-face/outfit embeddings, sightings and photo records. Events with nothing
-left are removed too. Photo folders on disk that the database doesn't know
-about (e.g. from --dry-run tests) are removed by file age.
+Removes, for every guest last seen before the cutoff: their People folder,
+appearance vectors, sightings, photo records and track records, plus old
+activity events and review items. Events with nothing left are removed too.
+Folders on disk that the database doesn't know about (e.g. from --dry-run
+tests, or older versions' photo folders) are removed by file age.
 
 Run once:            python -m headcounter.retention
 Preview only:        python -m headcounter.retention --dry-run
@@ -21,8 +22,47 @@ from pathlib import Path
 log = logging.getLogger("headcounter.retention")
 
 
+def _old_dirs(parent: Path, cutoff: float):
+    for d in parent.iterdir():
+        if not d.is_dir():
+            continue
+        files = list(d.glob("*"))
+        newest = max((f.stat().st_mtime for f in files), default=d.stat().st_mtime)
+        if newest < cutoff:
+            yield d
+
+
+def sweep_events(events_dir: str | Path, cutoff: float, dry_run: bool = False) -> int:
+    """Remove People folders (and review photos) older than `cutoff`."""
+    root = Path(events_dir)
+    removed = 0
+    if not root.exists():
+        return 0
+    for event_dir in [d for d in root.iterdir() if d.is_dir()]:
+        people = event_dir / "People"
+        if people.is_dir():
+            for d in list(_old_dirs(people, cutoff)):
+                removed += 1
+                if not dry_run:
+                    shutil.rmtree(d, ignore_errors=True)
+        review = event_dir / "Review"
+        if review.is_dir() and not dry_run:
+            for f in review.glob("*.jpg"):
+                if f.stat().st_mtime < cutoff:
+                    f.unlink(missing_ok=True)
+        if not dry_run:
+            for d in (people, review, event_dir):
+                try:
+                    if d.is_dir() and not any(d.iterdir()):
+                        d.rmdir()
+                except OSError:
+                    pass
+    return removed
+
+
 def sweep_disk(photo_root: str | Path, cutoff: float, dry_run: bool = False) -> int:
-    """Remove person folders whose newest photo is older than `cutoff`."""
+    """Older versions' photo folders (<PHOTO_ROOT>/<event>/<person>): remove
+    person folders whose newest photo is older than `cutoff`."""
     root = Path(photo_root)
     removed = 0
     if not root.exists():
@@ -44,18 +84,31 @@ def sweep_disk(photo_root: str | Path, cutoff: float, dry_run: bool = False) -> 
     return removed
 
 
-def purge_database(db, photo_root: str | Path, retention_days: int, dry_run: bool = False) -> int:
+def purge_database(db, events_dir: str | Path, retention_days: int, dry_run: bool = False) -> int:
     rows = db.execute(
         """SELECT e.slug, p.event_id, p.id FROM persons p JOIN events e ON e.id = p.event_id
            WHERE p.last_seen < now() - make_interval(days => %s)""",
         (retention_days,),
         fetch="all",
     )
+    from .storage import EventStorage
+
     for slug, _, pid in rows:
         if not dry_run:
-            shutil.rmtree(Path(photo_root) / slug / pid, ignore_errors=True)
+            try:
+                EventStorage(events_dir, slug).remove_person(pid)
+            except ValueError:
+                pass
     if not dry_run:
         db.execute("DELETE FROM detection_events WHERE at < now() - make_interval(days => %s)", (retention_days,))
+        old = db.execute(
+            "SELECT photo_path FROM identity_matches WHERE created_at < now() - make_interval(days => %s) AND photo_path IS NOT NULL",
+            (retention_days,), fetch="all",
+        )
+        for (path,) in old:
+            Path(path).unlink(missing_ok=True)
+        db.execute("DELETE FROM identity_matches WHERE created_at < now() - make_interval(days => %s)", (retention_days,))
+        db.execute("DELETE FROM camera_tracks WHERE last_seen < now() - make_interval(days => %s)", (retention_days,))
     if not dry_run and rows:
         # ON DELETE CASCADE removes embeddings, sightings and photo rows.
         db.execute("DELETE FROM persons WHERE last_seen < now() - make_interval(days => %s)", (retention_days,))
@@ -69,6 +122,7 @@ def purge_database(db, photo_root: str | Path, retention_days: int, dry_run: boo
 
 def main() -> None:
     from .config import Settings, load_env_file
+    from .storage import events_root
 
     load_env_file()
     ap = argparse.ArgumentParser(description="Delete data older than the retention period")
@@ -81,8 +135,9 @@ def main() -> None:
     if not args.no_db:
         from .db import Database
 
-        n_db = purge_database(Database(s.database_url), s.photo_root, s.retention_days, args.dry_run)
-    n_disk = sweep_disk(s.photo_root, time.time() - s.retention_days * 86400, args.dry_run)
+        n_db = purge_database(Database(s.database_url), events_root(s), s.retention_days, args.dry_run)
+    cutoff = time.time() - s.retention_days * 86400
+    n_disk = sweep_events(events_root(s), cutoff, args.dry_run) + sweep_disk(s.photo_root, cutoff, args.dry_run)
     verb = "would delete" if args.dry_run else "deleted"
     log.info("%s %d guests from the database and %d leftover photo folders (older than %d days)", verb, n_db, n_disk, s.retention_days)
 

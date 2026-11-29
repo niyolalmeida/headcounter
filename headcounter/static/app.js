@@ -44,29 +44,57 @@ const fmtAgo = (t) => {
 const pct = (c) => (c === null || c === undefined ? "" : `${Math.round(c * 100)}%`);
 
 /* ------------------------------------------------------------------ routing */
-const pages = ["dashboard", "cameras", "guests", "logs", "analytics", "settings"];
+const pages = ["event", "people", "cameras", "logs", "analytics", "settings"];
 const onShow = {};
 function route() {
-  const page = pages.includes(location.hash.slice(1)) ? location.hash.slice(1) : "dashboard";
+  let [page, ...rest] = location.hash.slice(1).split("/");
+  if (page === "dashboard" || !pages.includes(page)) page = "event";
   for (const p of pages) $(`page-${p}`).hidden = p !== page;
   for (const a of document.querySelectorAll("#nav a")) a.classList.toggle("active", a.dataset.page === page);
-  if (onShow[page]) onShow[page]();
+  if (onShow[page]) onShow[page](rest.join("/"));
 }
 window.addEventListener("hashchange", route);
 
-/* --------------------------------------------------------------- dashboard */
+/* ------------------------------------------------------------ current event */
+const STATUS_TEXT = { inside: "Inside", exited: "Exited", unknown: "Unknown" };
+let lastSnap = {};
 function renderDashboard(s) {
-  $("event").textContent = s.event_name || s.event || "Headcounter";
-  $("unique").textContent = s.unique_guests; $("inside").textContent = s.inside;
-  $("in").textContent = s.total_in; $("out").textContent = s.total_out;
+  lastSnap = { ...lastSnap, ...s };
+  s = lastSnap;
+  $("event").textContent = s.event_name || s.event || "Current event";
+  $("unique").textContent = s.unique_guests ?? "–"; $("inside").textContent = s.inside ?? "–";
+  $("in").textContent = s.total_in ?? "–"; $("out").textContent = s.total_out ?? "–";
+  $("detections").textContent = s.total_detections ?? "–";
+  const pending = s.pending_review ?? 0;
+  $("pending").textContent = pending;
+  $("pending").closest(".review-card").classList.toggle("has-items", pending > 0);
+  $("review-btn").textContent = `Needs review (${pending})`;
+  $("review-btn").classList.toggle("warn", pending > 0);
   $("updated").textContent = s.updated_at ? "Updated " + fmtTime(s.updated_at) : "";
-  const cams = $("cams"); cams.innerHTML = "";
-  for (const [id, c] of Object.entries(s.cameras || {})) {
-    const p = el("span", "pill");
-    const cls = c.connected === false ? "off" : (c.connected ? "on" : "");
-    p.append(el("span", `dot ${cls}`), `${c.name || id} · ${c.role} · ${c.fps} fps`);
-    cams.append(p);
+  if (s.cameras) {
+    const cams = $("cams"); cams.innerHTML = "";
+    for (const [id, c] of Object.entries(s.cameras)) {
+      const p = el("span", "pill");
+      const live = cam.live[id] || {};
+      const on = live.status ? live.status === "ONLINE" : c.connected;
+      p.append(el("span", `dot ${on === false ? "off" : on ? "on" : ""}`), `${c.name || id} · ${c.role === "gate" ? "entrance" : "inside"}`);
+      cams.append(p);
+    }
+    if (!Object.keys(s.cameras).length) cams.append(el("span", "muted", "No cameras yet"));
   }
+  renderEventStatus();
+}
+function renderEventStatus() {
+  const total = cam.configs.filter((c) => c.enabled).length || Object.keys(cam.live).length;
+  const online = Object.values(cam.live).filter((c) => c.status === "ONLINE").length;
+  $("cams-connected").textContent = total ? `${online} / ${total}` : "0";
+  const st = $("event-status");
+  let text, cls;
+  if (!cam.processorOnline) { text = "Camera processor not running"; cls = "off"; }
+  else if (!total) { text = "No cameras set up"; cls = "warn"; }
+  else if (!online) { text = "Waiting for cameras"; cls = "warn"; }
+  else { text = "Live: counting"; cls = "on"; }
+  st.textContent = text; st.className = `event-status ${cls}`;
 }
 let liveWs, pollTimer;
 function pollLive() { fetch(q("/api/live")).then((r) => r.json()).then(renderDashboard).catch(() => {}); }
@@ -87,32 +115,178 @@ async function loadZones() {
   } catch (e) { /* database not ready */ }
 }
 
-/* --------------------------------------------------------- guest directory */
-let guests = [];
-async function loadGuests() {
-  try {
-    const d = await (await fetch(q("/api/persons", "limit=1000"))).json();
-    guests = d.persons; $("ptotal").textContent = `(${d.total})`;
-    renderGuests();
-  } catch (e) { /* database not ready */ }
+/* ------------------------------------------------------------------- people */
+const people = { list: [], total: 0, folder: "", view: "grid", timer: null };
+const fmtDateTime = (t) => (t ? new Date(t * 1000).toLocaleString() : "–");
+function crumbs(parts) {
+  const c = $("crumbs"); c.innerHTML = "";
+  parts.forEach(([label, href], i) => {
+    if (i) c.append(el("span", "sep", "/"));
+    if (href && i < parts.length - 1) { const a = el("a", null, label); a.href = href; c.append(a); }
+    else c.append(el("h1", null, label));
+  });
 }
-function renderGuests() {
-  const term = $("guest-search").value.trim().toUpperCase();
-  const grid = $("people"); grid.innerHTML = "";
-  for (const p of guests.filter((g) => !term || g.id.includes(term))) {
-    const card = el("div", "card person");
-    const best = [...p.photos].sort((a, b) => b.score - a.score)[0];
-    const main = el("img"); main.loading = "lazy"; main.alt = p.id;
-    if (best) { main.src = best.url; card.append(main); } else card.append(el("div", "nophoto muted", "No clear photo yet"));
-    card.append(el("div", "pid", p.id));
-    card.append(el("div", "muted", `${p.photos.length} camera${p.photos.length === 1 ? "" : "s"} · since ${new Date(p.first_seen).toLocaleTimeString()}`));
-    const thumbs = el("div", "thumbs");
-    for (const ph of p.photos) { const t = el("img"); t.src = ph.url; t.title = ph.camera; t.onclick = () => { main.src = ph.url; }; thumbs.append(t); }
-    card.append(thumbs); grid.append(card);
+function showPeoplePart(part) {
+  for (const id of ["people-root", "person-view", "review-view"]) $(id).hidden = id !== part;
+  const tools = part === "people-root";
+  for (const id of ["people-search", "people-sort"]) $(id).hidden = !tools;
+  $("pv-grid").parentElement.hidden = !tools;
+}
+onShow.people = (sub) => {
+  if (sub === "review") return showReview();
+  if (/^[0-9]{6,9}$/.test(sub)) return showPerson(sub);
+  return showPeopleRoot();
+};
+async function showPeopleRoot() {
+  crumbs([["People", "#people"]]); showPeoplePart("people-root");
+  const [sort, order] = $("people-sort").value.split(":");
+  try {
+    const d = await api(q("/api/people", `q=${encodeURIComponent($("people-search").value)}&sort=${sort}&order=${order}`));
+    people.list = d.people; people.total = d.total; people.folder = d.folder;
+    renderDashboard({ pending_review: d.pending_review });
+    const sum = $("people-summary"); sum.innerHTML = "";
+    const big = el("div", "people-total"); big.append(el("b", null, d.total), ` confirmed unique ${d.total === 1 ? "person" : "people"}`);
+    sum.append(big, el("div", "muted", `Folder on the Headcounter computer: ${d.folder}`));
+    renderFolders();
+  } catch (e) {
+    $("people-root").innerHTML = ""; const box = el("div", "empty"); box.append(el("h2", null, "Could not load people"), el("p", null, e.message)); $("people-root").append(box);
   }
 }
-$("guest-search").addEventListener("input", renderGuests);
-onShow.guests = loadGuests;
+function renderFolders() {
+  const root = $("people-root"); root.innerHTML = "";
+  if (!people.list.length) {
+    const box = el("div", "empty");
+    box.append(el("h2", null, $("people-search").value ? "No person with that ID" : "No confirmed people yet"));
+    box.append(el("p", null, "A folder appears here when a camera has seen a person clearly enough to confirm them as a new guest. Brief or uncertain detections are not given a folder."));
+    root.append(box); return;
+  }
+  if (people.view === "list") {
+    const t = el("table", "log-table people-table");
+    const h = el("tr"); for (const x of ["", "Person ID", "First detected", "Last detected", "Status", "Entries", "Photos"]) h.append(el("th", null, x));
+    t.append(h);
+    for (const p of people.list) {
+      const r = el("tr", "clickable"); r.onclick = () => { location.hash = `people/${p.person_id}`; };
+      const th = el("td"); if (p.thumbnail) { const i = el("img", "mini"); i.src = p.thumbnail; i.alt = ""; i.loading = "lazy"; th.append(i); } else th.append(el("span", "folder-icon small"));
+      r.append(th, el("td", "mono", p.person_id), el("td", null, fmtDateTime(p.first_seen)), el("td", null, fmtDateTime(p.last_seen)),
+        statusCell(p.status), el("td", null, p.entries), el("td", null, p.photo_count));
+      t.append(r);
+    }
+    const wrap = el("div", "card table-wrap"); wrap.append(t); root.append(wrap); return;
+  }
+  const grid = el("div", "folders");
+  for (const p of people.list) {
+    const a = el("a", "folder"); a.href = `#people/${p.person_id}`; a.title = `Open folder ${p.person_id}`;
+    const thumb = el("div", "folder-thumb");
+    if (p.thumbnail) { const i = el("img"); i.src = p.thumbnail; i.alt = `Person ${p.person_id}`; i.loading = "lazy"; thumb.append(i); }
+    else thumb.append(el("span", "nophoto muted", "No clear photo yet"));
+    const tab = el("div", "folder-tab");
+    a.append(tab, thumb, el("div", "folder-name mono", p.person_id),
+      el("div", "folder-meta", `${p.photo_count} photo${p.photo_count === 1 ? "" : "s"} · ${STATUS_TEXT[p.status] || p.status}`));
+    grid.append(a);
+  }
+  root.append(grid);
+}
+function statusCell(status) { const td = el("td"); td.append(el("span", `status ${status}`, STATUS_TEXT[status] || status)); return td; }
+$("people-search").addEventListener("input", () => { clearTimeout(people.timer); people.timer = setTimeout(showPeopleRoot, 250); });
+$("people-sort").onchange = showPeopleRoot;
+$("pv-grid").onclick = () => { people.view = "grid"; $("pv-grid").classList.add("active"); $("pv-list").classList.remove("active"); renderFolders(); };
+$("pv-list").onclick = () => { people.view = "list"; $("pv-list").classList.add("active"); $("pv-grid").classList.remove("active"); renderFolders(); };
+
+async function showPerson(pid) {
+  crumbs([["People", "#people"], [pid, null]]); showPeoplePart("person-view");
+  const v = $("person-view"); v.innerHTML = "";
+  let p;
+  try { p = await api(q(`/api/people/${pid}`)); } catch (e) {
+    const box = el("div", "empty"); box.append(el("h2", null, `Folder ${pid}`), el("p", null, e.message));
+    const back = el("a", "btn", "← Back to People"); back.href = "#people"; box.append(back); v.append(box); return;
+  }
+  const head = el("div", "card person-detail");
+  const kv = el("table", "kv");
+  const rows = [
+    ["Person ID", p.person_id], ["First detected", fmtDateTime(p.first_seen)], ["Last detected", fmtDateTime(p.last_seen)],
+    ["Cameras", (p.cameras || []).map(camName).join(", ") || "–"], ["Status", null],
+    ["Confirmed entries / exits", `${p.entries} / ${p.exits}`], ["Folder", p.folder],
+  ];
+  for (const [k, val] of rows) {
+    const r = el("tr"); r.append(el("td", null, k));
+    if (k === "Status") r.append(statusCell(p.status)); else r.append(el("td", k === "Person ID" || k === "Folder" ? "mono" : null, val));
+    kv.append(r);
+  }
+  const actions = el("div", "person-actions");
+  const back = el("a", "btn", "← People"); back.href = "#people";
+  const mergeBtn = el("button", "btn", "Same person as…"); mergeBtn.type = "button";
+  mergeBtn.onclick = async () => {
+    const other = prompt(`Person ${pid} is the same guest as which person ID? Their folders will be combined (the lower number is kept).`);
+    if (!other) return;
+    try { const r = await api(q(`/api/people/${pid}/merge`), { method: "POST", body: JSON.stringify({ into: other }) }); location.hash = `people/${r.kept}`; }
+    catch (e) { alert(e.message); }
+  };
+  const del = el("button", "btn danger", "Delete person"); del.type = "button"; let armed = false;
+  del.onclick = async () => {
+    if (!armed) { armed = true; del.textContent = "Click again: not a real guest, delete"; return; }
+    try { await api(q(`/api/people/${pid}`), { method: "DELETE" }); location.hash = "people"; } catch (e) { alert(e.message); }
+  };
+  actions.append(back, el("span", "spacer"), mergeBtn, del);
+  head.append(actions, kv);
+  v.append(head);
+  v.append(el("h2", null, `Photos (${p.photos.length})`));
+  const gal = el("div", "gallery");
+  if (!p.photos.length) gal.append(el("p", "muted", "No clear photo of this person yet. One is saved per camera when the person is seen alone and large enough."));
+  for (const ph of p.photos) {
+    const fig = el("figure", "shot");
+    const a = el("a"); a.href = ph.url; a.target = "_blank"; a.rel = "noopener";
+    const img = el("img"); img.src = ph.url; img.alt = `${p.person_id} on ${camName(ph.camera)}`; img.loading = "lazy"; a.append(img);
+    const cap = el("figcaption");
+    cap.append(el("b", null, camName(ph.camera)), el("span", "muted", ph.file));
+    const rm = el("button", "link-btn", "Remove photo"); rm.type = "button"; let rmArmed = false;
+    rm.onclick = async () => {
+      if (!rmArmed) { rmArmed = true; rm.textContent = "Click again to remove"; return; }
+      try { await api(q(`/api/people/${pid}/files/${encodeURIComponent(ph.file)}`), { method: "DELETE" }); showPerson(pid); } catch (e) { alert(e.message); }
+    };
+    cap.append(rm); fig.append(a, cap); gal.append(fig);
+  }
+  v.append(gal);
+  v.append(el("h2", null, "Files in this folder"));
+  const ft = el("table", "log-table files");
+  const fh = el("tr"); for (const x of ["Name", "Size", "Modified"]) fh.append(el("th", null, x)); ft.append(fh);
+  for (const f of p.files) {
+    const r = el("tr"); const td = el("td", "mono"); const a = el("a", null, f.name); a.href = f.url; a.target = "_blank"; a.rel = "noopener"; td.append(a);
+    r.append(td, el("td", null, `${Math.max(1, Math.round(f.size / 1024))} KB`), el("td", null, fmtDateTime(f.modified))); ft.append(r);
+  }
+  const fw = el("div", "card table-wrap"); fw.append(ft); v.append(fw);
+}
+
+async function showReview() {
+  crumbs([["People", "#people"], ["Needs review", null]]); showPeoplePart("review-view");
+  const v = $("review-view"); v.innerHTML = "";
+  v.append(el("p", "muted", "The system wasn't sure whether these camera tracks were a guest it had already seen or a new guest, so they were NOT counted. Decide for each one; the counts update within a few seconds."));
+  let d;
+  try { d = await api(q("/api/review")); } catch (e) { v.append(el("p", "error", e.message)); return; }
+  renderDashboard({ pending_review: d.items.length });
+  if (!d.items.length) { const box = el("div", "empty"); box.append(el("h2", null, "Nothing to review"), el("p", null, "Uncertain matches appear here.")); v.append(box); return; }
+  const list = el("div", "review-list");
+  for (const it of d.items) {
+    const card = el("div", "card review-item");
+    const pics = el("div", "review-pics");
+    const left = el("figure"); left.append(it.photo ? Object.assign(el("img"), { src: it.photo, alt: "Unconfirmed person" }) : el("div", "nophoto muted", "No clear photo"), el("figcaption", null, `${camName(it.camera_id)} · track #${it.track_id} · ${fmtTime(it.at)}`));
+    const right = el("figure"); right.append(it.candidate_photo ? Object.assign(el("img"), { src: it.candidate_photo, alt: `Person ${it.candidate}` }) : el("div", "nophoto muted", "No photo"), el("figcaption", null, `Closest guest: ${it.candidate || "–"}${it.similarity != null ? ` (similarity ${it.similarity.toFixed(2)})` : ""}`));
+    pics.append(left, el("div", "vs", "?"), right);
+    const btns = el("div", "review-actions");
+    const act = async (body) => {
+      btns.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+      try { await api(q(`/api/review/${it.id}`), { method: "POST", body: JSON.stringify(body) }); card.remove(); renderDashboard({ pending_review: Math.max(0, (lastSnap.pending_review || 1) - 1) }); }
+      catch (e) { alert(e.message); btns.querySelectorAll("button").forEach((b) => { b.disabled = false; }); }
+    };
+    if (it.candidate) { const same = el("button", "btn primary", `Same person as ${it.candidate}`); same.type = "button"; same.onclick = () => act({ action: "same", person_id: it.candidate }); btns.append(same); }
+    const other = el("button", "btn", "Same as another ID…"); other.type = "button";
+    other.onclick = () => { const id = prompt("Same guest as which person ID?"); if (id) act({ action: "same", person_id: id }); };
+    const nw = el("button", "btn", "New person"); nw.type = "button"; nw.onclick = () => act({ action: "new" });
+    const dis = el("button", "btn", "Not a person / ignore"); dis.type = "button"; dis.onclick = () => act({ action: "dismiss" });
+    btns.append(other, nw, dis);
+    card.append(pics, btns); list.append(card);
+  }
+  v.append(list);
+}
 
 /* ------------------------------------------------------------------ cameras */
 const cam = {
@@ -129,8 +303,10 @@ const cam = {
 };
 const EVENT_LABELS = {
   track_created: "New track", track_updated: "Track updated", track_lost: "Left view",
-  guest_new: "New guest", guest_matched: "Guest matched", guest_merged: "Guests merged",
-  match_uncertain: "Uncertain match", zone_entered: "Zone", line_crossed: "Entry line",
+  guest_new: "New guest confirmed", guest_matched: "Guest recognised", guest_merged: "Guests merged",
+  match_uncertain: "Uncertain match", review_queued: "Sent for review", zone_entered: "Zone", line_crossed: "Line crossed (raw)",
+  entry_confirmed: "Entry confirmed", exit_confirmed: "Exit confirmed", crossing_ignored: "Repeat crossing ignored",
+  crossing_unresolved: "Crossing not counted",
   camera_connecting: "Connecting", camera_connected: "Connected", camera_reconnected: "Reconnected",
   camera_disconnected: "Disconnected",
 };
@@ -141,6 +317,7 @@ function setProcessor(online) {
   cam.processorOnline = online;
   $("proc-dot").className = `dot ${online ? "on" : "off"}`;
   $("proc-text").textContent = online ? "Camera processor: running" : "Camera processor: not running";
+  renderEventStatus();
 }
 
 async function loadCameras() {
@@ -306,8 +483,10 @@ function drawOverlay(id) {
     ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
     const lines = [`PERSON #${p.track_id} | ${pct(p.confidence)}`];
     if (p.person_id) {
-      const tag = p.match === "matched" || p.match === "merged" ? "matched" : p.match === "uncertain" ? "uncertain" : "new";
+      const tag = p.match === "new" ? "new guest" : "recognised";
       lines.push(`GUEST ${p.person_id} · ${tag}`);
+    } else {
+      lines.push(p.match === "uncertain" ? "UNCERTAIN · not counted" : "confirming…");
     }
     const lh = 15, pad = 4;
     const tw = Math.max(...lines.map((s) => ctx.measureText(s).width)) + pad * 2;
@@ -372,11 +551,32 @@ function addActivity(ev, prepend = true) {
   if (prepend) list.prepend(li); else list.append(li);
   while (list.children.length > 200) list.lastChild.remove();
   if (!$("page-logs").hidden && logMatches(ev)) prependLog(ev);
+  addEventActivity(ev, prepend);
+}
+const EVENT_PAGE_TYPES = new Set(["guest_new", "guest_matched", "guest_merged", "match_uncertain", "review_queued", "entry_confirmed",
+  "exit_confirmed", "crossing_ignored", "crossing_unresolved", "zone_entered", "camera_connected", "camera_reconnected", "camera_disconnected"]);
+function addEventActivity(ev, prepend = true) {
+  if (!EVENT_PAGE_TYPES.has(ev.type)) return;
+  const list = $("event-activity");
+  list.querySelector(".empty-li")?.remove();
+  const li = el("li", `ev-${ev.type}${ev.type.startsWith("camera_") ? " ev-camera" : ""}`);
+  const meta = el("div", "meta");
+  meta.append(el("span", null, fmtTime(ev.at)), el("span", null, ev.camera_name || camName(ev.camera_id)));
+  if (ev.person_id) meta.append(el("span", "ids", ev.person_id));
+  li.append(meta, el("div", null, ev.message));
+  if (prepend) list.prepend(li); else list.append(li);
+  while (list.children.length > 60) list.lastChild.remove();
+}
+function renderEventActivity() {
+  const list = $("event-activity"); list.innerHTML = "";
+  for (const ev of cam.events) addEventActivity(ev);
+  if (!list.children.length) list.append(el("li", "muted empty-li", "Guest activity appears here: new guests, recognised guests, entries and exits."));
 }
 function renderActivity() {
   $("activity-list").innerHTML = "";
   const all = cam.events.slice(); cam.events = [];
   for (const ev of all) addActivity(ev);
+  renderEventActivity();
 }
 $("activity-filter").onchange = renderActivity;
 
@@ -390,7 +590,7 @@ function connectCameras() {
       setProcessor(m.processor_online);
       cam.live = m.cameras || {}; cam.dets = m.detections || {};
       for (const d of Object.values(cam.dets)) d.rx = Date.now() / 1000;
-      cam.events = []; $("activity-list").innerHTML = "";
+      cam.events = []; $("activity-list").innerHTML = ""; $("event-activity").innerHTML = "";
       for (const ev of m.events || []) addActivity(ev);
       Object.keys(cam.tiles).forEach((id) => { updateTile(id); if (cam.processorOnline && !cam.tiles[id].streaming) startStream(id); });
     } else if (m.type === "update") {
@@ -404,7 +604,8 @@ function connectCameras() {
       if (unknown.length) { unknown.forEach((id) => cam.asked.add(id)); loadCameras(); }
       for (const ev of m.events || []) addActivity(ev);
       if ((m.removed || []).length) loadCameras();
-      if (m.summary) renderDashboard({ ...m.summary, cameras: undefined });
+      if (m.summary) renderDashboard(m.summary);
+      if (Object.keys(m.cameras || {}).length) renderEventStatus();
     } else if (m.type === "processor") {
       setProcessor(m.online);
       if (m.online) Object.keys(cam.tiles).forEach(startStream);
@@ -663,8 +864,10 @@ onShow.analytics = loadAnalytics;
 const SETTING_LABELS = {
   event_name: "Event name", event_slug: "Event ID (EVENT_SLUG)", device: "Graphics card (DEVICE)", yolo_model: "Person detector (YOLO_MODEL)",
   yolo_confidence: "Detection confidence (YOLO_CONFIDENCE)", detection_fps: "AI frames per second per camera (DETECTION_FPS)",
-  stream_fps: "Live video FPS when AI is off (STREAM_FPS)", face_match_threshold: "Face match threshold", outfit_match_threshold: "Outfit match threshold",
-  min_track_frames: "Frames before a guest ID is given", retention_days: "Keep photos for (days)", photo_root: "Photo folder",
+  stream_fps: "Live video FPS when AI is off (STREAM_FPS)", reid_matcher: "Person matching (no face recognition)",
+  reid_match_threshold: "Same guest at similarity ≥ (REID_MATCH_THRESHOLD)", reid_new_threshold: "New guest below similarity (REID_NEW_THRESHOLD)",
+  min_track_frames: "Frames before a person can be confirmed (MIN_TRACK_FRAMES)", min_track_seconds: "Seconds before a person can be confirmed (MIN_TRACK_SECONDS)",
+  crossing_debounce_seconds: "Repeat crossings ignored within (s)", retention_days: "Keep photos for (days)", people_folder: "People folders",
   cameras_file: "Camera settings file", dashboard_user: "Dashboard user", redis: "Redis in use",
 };
 onShow.settings = async () => {
@@ -676,6 +879,6 @@ onShow.settings = async () => {
 
 /* ---------------------------------------------------------------------- start */
 pollLive(); connectLive(); loadZones(); setInterval(loadZones, 30000);
-onShow.dashboard = () => { pollLive(); loadZones(); };
+onShow.event = async () => { pollLive(); loadZones(); if (!cam.configs.length) await loadCameras(); renderEventStatus(); renderEventActivity(); };
 connectCameras();  // processor status in the sidebar, live activity everywhere
 route();

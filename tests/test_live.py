@@ -14,6 +14,7 @@ from headcounter.config import CameraConfig, Settings
 from headcounter.events import DetectionEventService, LiveHub
 from headcounter.models import Detection
 from headcounter.pipeline import CameraHealthService, CameraWorkers, DryRunStore, Processor
+from headcounter.storage import EventStorage
 
 
 # -- LiveHub / events -------------------------------------------------------------
@@ -47,9 +48,9 @@ def test_events_are_saved_and_failures_do_not_stop_processing():
 
     hub = LiveHub()
     svc = DetectionEventService(hub, Store(), {"cam1": "Main gate"})
-    ev = svc.emit("guest_matched", "cam1", track_id=4, person_id="P-0002", confidence=0.876, detail="x")
+    ev = svc.emit("guest_matched", "cam1", track_id=4, person_id="000002", confidence=0.876, detail="x")
     assert ev["camera_name"] == "Main gate" and ev["confidence"] == 0.876
-    assert saved and saved[0]["person_id"] == "P-0002"
+    assert saved and saved[0]["person_id"] == "000002"
 
     class Broken:
         def add_detection_event(self, ev):
@@ -60,18 +61,22 @@ def test_events_are_saved_and_failures_do_not_stop_processing():
 
 
 # -- Processor events ---------------------------------------------------------------
-def _processor(hub):
+def _processor(hub, tmp_path):
     s = Settings()
+    s.event_slug = "test"
     s.min_track_frames = 2
+    s.min_track_seconds = 1.0
+    s.min_track_samples = 1
     s.checkpoint_seconds = 0
     cam = CameraConfig(id="cam1", source="x.mp4", name="Hall")
-    return Processor(s, [cam], DryRunStore(), tracker=None, face_embedder=None,
-                     outfit_embedder=lambda c: unit(int(c.mean()) % 500), hub=hub)
+    return Processor(s, [cam], DryRunStore(), tracker=None,
+                     outfit_embedder=lambda c: unit(int(c.mean()) % 500), hub=hub,
+                     storage=EventStorage(tmp_path / "events", "test"))
 
 
-def test_processor_reports_tracks_guests_and_lost_tracks():
+def test_processor_reports_tracks_guests_and_lost_tracks(tmp_path):
     hub = LiveHub()
-    p = _processor(hub)
+    p = _processor(hub, tmp_path)
     img = np.full((720, 1280, 3), 50, np.uint8)
     img[100:500, 100:300] = 200
     for t in range(3):
@@ -81,7 +86,7 @@ def test_processor_reports_tracks_guests_and_lost_tracks():
     assert "guest_new" in types
     meta = hub.detections["cam1"]
     person = meta["people"][0]
-    assert person["track_id"] == 7 and person["person_id"] == "P-0001"
+    assert person["track_id"] == 7 and person["person_id"] == "000001"
     assert person["box"] == [round(100 / 1280, 4), round(100 / 720, 4), round(300 / 1280, 4), round(500 / 720, 4)]
     stats = p.camera_stats("cam1")
     assert stats["total_detections"] == 3 and stats["active_tracks"] == 1
@@ -125,9 +130,9 @@ def test_camera_workers_restart_only_when_connection_changes():
     assert removed == ["a"]
 
 
-def test_health_reports_connect_disconnect_reconnect():
+def test_health_reports_connect_disconnect_reconnect(tmp_path):
     hub = LiveHub()
-    p = _processor(hub)
+    p = _processor(hub, tmp_path)
     health = CameraHealthService(p)
     cams = {"cam1": p.cams["cam1"].cam}
     s = FakeStream(cams["cam1"])
@@ -154,6 +159,20 @@ def test_live_server_needs_token():
     assert c.get("/internal/updates?since=0&timeout=0", headers={"X-Internal-Token": "bad"}).status_code in (401, 403)
     r = c.get("/internal/updates?since=0&timeout=0", headers={"X-Internal-Token": "tok"})
     assert r.status_code == 200 and r.json()["events"][0]["type"] == "camera_connected"
+
+
+def test_dashboard_gets_a_full_snapshot_after_a_processor_restart():
+    from headcounter.live_server import create_app
+
+    old = LiveHub()
+    for _ in range(50):
+        old.publish_event({"type": "track_created", "camera_id": "c"})
+    seen = (old.boot, old.version)
+    new = LiveHub()  # processor restarted: versions start again from 1
+    new.publish_event({"type": "camera_connected", "camera_id": "c"})
+    c = TestClient(create_app(new, "tok"))
+    r = c.get(f"/internal/updates?since={seen[1]}&timeout=0&boot={seen[0]}", headers={"X-Internal-Token": "tok"}).json()
+    assert r["boot"] == new.boot and [e["type"] for e in r["events"]] == ["camera_connected"]
 
 
 # -- cameras API ------------------------------------------------------------------------
