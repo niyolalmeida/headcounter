@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+data/
+models/*.pt
+models/*.pth
+models/*.onnx
+videos/
+.pytest_cache/
+appendonlydir/
+dump.rdb

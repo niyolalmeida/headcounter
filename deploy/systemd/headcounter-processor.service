@@ -1,0 +1,19 @@
+[Unit]
+Description=Headcounter camera processor (detection, IDs, counting, photos)
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=headcounter
+WorkingDirectory=/opt/headcounter
+EnvironmentFile=/opt/headcounter/.env
+ExecStart=/opt/headcounter/.venv/bin/python -m headcounter.pipeline
+# Come back automatically after crashes and after power returns.
+Restart=always
+RestartSec=5
+# Give it time to write the final checkpoint on shutdown.
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,32 @@
+# One entry per camera. Copy to config/cameras.yaml and edit.
+#
+# source: an RTSP URL for a live camera, or a path to a video file for
+#         testing (e.g. /videos/entrance.mp4). Files are replayed at their
+#         real frame rate.
+# role:   "gate" cameras count people crossing the entry line.
+#         "roaming" cameras only identify people and take photos.
+# line:   for gate cameras, two points [x, y] in 0..1 image coordinates
+#         (0,0 = top-left). in_side says which side of the line is INSIDE
+#         the venue: "left" or "right" of the direction from point A to B.
+# zones:  optional named polygons (0..1 coordinates). A sighting inside one
+#         is tagged with its name, e.g. "buffet".
+
+cameras:
+  - id: entrance
+    name: Main entrance
+    source: rtsp://user:pass@192.168.1.101:554/Streaming/Channels/101
+    role: gate
+    line: [[0.10, 0.60], [0.90, 0.60]]
+    in_side: right
+
+  - id: hall
+    name: Banquet hall
+    source: rtsp://user:pass@192.168.1.102:554/Streaming/Channels/101
+    role: roaming
+
+  - id: buffet
+    name: Buffet counter
+    source: rtsp://user:pass@192.168.1.103:554/Streaming/Channels/101
+    role: roaming
+    zones:
+      buffet: [[0.0, 0.3], [1.0, 0.3], [1.0, 1.0], [0.0, 1.0]]

@@ -1,0 +1,10 @@
+[Unit]
+Description=Headcounter: nightly database backup
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=headcounter
+WorkingDirectory=/opt/headcounter
+EnvironmentFile=/opt/headcounter/.env
+ExecStart=/opt/headcounter/scripts/backup.sh

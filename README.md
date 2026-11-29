@@ -1,0 +1,344 @@
+# Headcounter
+
+Accurate, de-duplicated guest headcounts from venue CCTV, for caterers at
+weddings and events.
+
+* **Live count** of people inside, plus the number of **unique guests** (the
+  number that matters for catering).
+* **Every guest gets one ID** (`P-0001`, `P-0002`, ...) using face
+  recognition, with outfit recognition when the face isn't visible, so
+  nobody is counted twice, even after leaving and coming back.
+* **One folder per guest, one photo per camera**: the sharpest, most frontal
+  shot of only that person from each camera.
+* **Survives power cuts**: IDs, counts and photos resume where they stopped.
+* **Keeps photos for 21 days** (configurable), then deletes them.
+* Runs **directly on an Ubuntu machine** (no Docker needed). Docker is optional.
+
+---
+
+## How it works
+
+```
+ CCTV cameras (RTSP)          recorded videos (testing)
+        │                               │
+        ▼                               ▼
+ ┌─────────────────────────────────────────────┐
+ │ ingest.py   one thread per camera,          │
+ │             auto-reconnect, newest frame    │
+ └─────────────────────────────────────────────┘
+        │
+        ▼
+ ┌─────────────────────────────────────────────┐
+ │ models.py   YOLO11 person detection         │
+ │             ByteTrack (follows each person  │
+ │             within one camera)              │
+ │             InsightFace (face) + OSNet      │
+ │             (outfit) embeddings             │
+ └─────────────────────────────────────────────┘
+        │
+        ▼
+ ┌─────────────────────────────────────────────┐
+ │ identity.py match against known guests  ──► │ unique ID per person
+ │ counting.py gate-line in/out crossings  ──► │ inside now
+ │ photos.py   best crop per person/camera ──► │ photos/<event>/<ID>/<camera>.jpg
+ └─────────────────────────────────────────────┘
+        │                         │
+        ▼                         ▼
+   PostgreSQL + pgvector       Redis (live numbers)
+   (source of truth)                │
+        │                           ▼
+        └──────────────► api.py dashboard  http://<machine>:8000
+```
+
+### Do I need to train a model?
+
+No. Everything uses pretrained models:
+
+| Job | Model | Training needed |
+|---|---|---|
+| Find people in a frame | **YOLO11** (Ultralytics, COCO "person" class) | No |
+| Follow a person within a camera | **ByteTrack** | No (not a learned model) |
+| Recognise the same face again | **InsightFace buffalo_l** (RetinaFace + ArcFace) | No |
+| Recognise the same outfit again | **OSNet** person re-ID (MSMT17 weights) | No |
+
+Fine-tuning YOLO on footage from your own venues is optional later if you see
+missed detections (very crowded halls, unusual camera angles, low light).
+
+### How duplicates are avoided
+
+1. A new person in a camera gets a temporary track.
+2. As soon as a face is visible, it's compared with every known guest's face.
+   A match reuses that guest's ID.
+3. No face visible: the outfit is compared instead.
+4. Two people visible in the same camera at the same time can never get the
+   same ID.
+5. If the face doesn't match but the outfit does, they're treated as
+   **different people**. Families at weddings often wear matching outfits.
+6. If someone first identified only by outfit later shows a face that
+   matches an existing guest, the two IDs are merged and the count drops by
+   one.
+
+Tune `FACE_MATCH_THRESHOLD` and `OUTFIT_MATCH_THRESHOLD` in `.env`: higher
+means stricter (fewer wrong merges, more risk of double-counting).
+
+### Two different numbers
+
+* **Unique guests**: distinct IDs for the event. This is the catering number.
+* **Inside now**: entries minus exits at the gate camera(s). Needs at least
+  one camera with `role: gate` covering the entrance.
+
+---
+
+## Hardware
+
+* A PC with an **NVIDIA GPU** (RTX 3060 12 GB handles about 4–6 cameras at
+  ~10 fps; RTX 4070/4080 for 8–16 cameras). CPU-only works for testing only.
+* Ubuntu 22.04 or 24.04.
+* A **UPS** powering the PC, the PoE switch for the cameras, and the router.
+  Even 10–15 minutes of backup covers most cuts and lets the machine shut
+  down cleanly in a long one.
+* SSD storage: budget roughly 50–100 KB per photo × guests × cameras. 1,000
+  guests × 4 cameras ≈ 400 MB per event.
+
+---
+
+## Install (without Docker)
+
+1. **Install the NVIDIA driver** (skip on CPU-only test machines):
+   ```bash
+   sudo ubuntu-drivers install
+   sudo reboot
+   nvidia-smi          # should list your GPU
+   ```
+2. **Get the code and run the setup script:**
+   ```bash
+   git clone https://github.com/niyolalmeida/headcounter.git
+   cd headcounter
+   sudo bash scripts/setup_ubuntu.sh
+   ```
+   This installs PostgreSQL 16 + pgvector, Redis, Python packages and the
+   pretrained models, creates the database, copies the app to
+   `/opt/headcounter`, and installs services that start at boot. It prints
+   the dashboard password at the end (also saved in `/opt/headcounter/.env`).
+3. **Download the OSNet outfit weights** (one time). Open the
+   [torchreid model zoo](https://kaiyangzhou.github.io/deep-person-reid/MODEL_ZOO),
+   under "Same-domain ReID" / MSMT17 download **osnet_x1_0**, and save it as
+   `/opt/headcounter/models/osnet_x1_0_msmt17.pth`. Without it, a simpler
+   colour-based outfit match is used.
+4. **Add your cameras** in `/opt/headcounter/config/cameras.yaml` (RTSP
+   addresses; see the comments in the file). Mark the entrance camera as
+   `role: gate` and set its line across the doorway.
+5. **For each event**, set `EVENT_SLUG` and `EVENT_NAME` in
+   `/opt/headcounter/.env`, then:
+   ```bash
+   sudo systemctl restart headcounter-processor
+   ```
+6. Open the dashboard: `http://<machine-ip>:8000` (login `admin` and the
+   printed password).
+
+Useful commands:
+
+```bash
+journalctl -u headcounter-processor -f      # live logs
+sudo systemctl status headcounter-processor
+sudo systemctl stop headcounter-processor   # stop counting after the event
+```
+
+### Running from a terminal (development)
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install torch torchvision          # pick the right command at pytorch.org
+pip install -r requirements-ml.txt
+cp .env.example .env                   # then edit: localhost for DB/Redis, DEVICE
+set -a; source .env; set +a
+python -m headcounter.pipeline --cameras config/cameras.yaml
+uvicorn headcounter.api:app --port 8000
+```
+
+---
+
+## Testing with recorded video
+
+Before a real event, replay footage from a past wedding:
+
+1. Put the videos in `videos/`, e.g. `videos/entrance.mp4` and `videos/hall.mp4`.
+2. Edit `config/cameras.replay.yaml` to match (files are replayed at their
+   recorded speed; set `realtime: false` to process every frame on a slow
+   machine).
+3. Run without touching the database, saving photos only:
+   ```bash
+   EVENT_SLUG=replay-test PHOTO_ROOT=data/photos \
+     python -m headcounter.pipeline --cameras config/cameras.replay.yaml --dry-run
+   ```
+   Or without `--dry-run` to see results in the dashboard.
+4. Compare the final "unique guests" in the log with a manual count of the
+   same footage, look through `data/photos/replay-test/` for people split
+   across two IDs or two people sharing one, and adjust the thresholds.
+
+Unit tests (no GPU needed):
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+# Database tests too, against a throwaway database:
+HEADCOUNTER_TEST_DATABASE_URL=postgresql://user:pw@localhost/testdb pytest
+```
+
+---
+
+## Photos
+
+```
+/var/lib/headcounter/photos/
+  sharma-wedding-2026-12-05/
+    P-0001/
+      entrance.jpg
+      hall.jpg
+      buffet.jpg
+    P-0002/
+      entrance.jpg
+```
+
+* One folder per guest, containing only that guest.
+* One photo per camera, replaced only when a clearly better shot comes along
+  (sharper, larger, more frontal face).
+* Crops where another person overlaps the guest are skipped, so photos never
+  show two people.
+* The dashboard shows every guest with their photos. To pack an event for
+  upload elsewhere: `python -m headcounter.fotoowl zip --event <slug>`.
+
+---
+
+## Database
+
+PostgreSQL with the pgvector extension. Schema: [`db/init/001_schema.sql`](db/init/001_schema.sql).
+
+| Table | What it holds |
+|---|---|
+| `events` | One row per wedding/function, and the last person number issued |
+| `cameras` | Cameras used for each event and their role |
+| `persons` | One row per unique guest: ID, first/last seen, merged duplicates |
+| `embeddings` | Face and outfit vectors (512-d) used for recognition |
+| `sightings` | Where/when each guest was seen, with zone (e.g. `buffet`) |
+| `photos` | Best photo per guest per camera, with quality score |
+| `crossings` | Every in/out crossing at a gate line |
+| `counts` | Count snapshots every few seconds (charts and crash recovery) |
+
+Example: how many different guests went to the buffet?
+
+```sql
+SELECT count(DISTINCT person_id) FROM sightings s JOIN events e ON e.id = s.event_id
+WHERE e.slug = 'sharma-wedding-2026-12-05' AND zone = 'buffet';
+```
+
+---
+
+## Keeping photos for 2–3 weeks
+
+`RETENTION_DAYS=21` in `.env` (change to 14–30 as you like). Every night at
+03:30 `headcounter-retention.timer` deletes guests not seen for that long:
+their photo folders, face/outfit vectors, sightings and photo records. If
+the machine was off at 03:30 it runs when it's back on.
+
+Preview without deleting: `python -m headcounter.retention --dry-run`.
+
+---
+
+## Power cuts and fault tolerance
+
+| Risk | What protects you |
+|---|---|
+| Power cut | UPS on PC + PoE switch + router (hardware, strongly recommended) |
+| Machine restarts | systemd starts PostgreSQL, Redis, the processor and dashboard at boot, in the right order |
+| A service crashes | `Restart=always` brings it back within seconds |
+| Camera drops / reboots | Each camera reconnects on its own with backoff; other cameras keep working |
+| Losing guest IDs | Every new guest and their face/outfit vectors are committed to PostgreSQL immediately; on restart all known guests are reloaded, so returning guests keep their IDs and numbering continues (`P-0143` → `P-0144`) |
+| Losing the count | Every crossing is a committed database row; on restart the in/out totals are rebuilt from them. Snapshots every `CHECKPOINT_SECONDS` (5 s) also go to the `counts` table |
+| Half-written photos | Photos are written to a temp file, flushed to disk, then renamed in one step |
+| Redis lost | Redis saves to disk every second; and it's only a cache, the dashboard falls back to PostgreSQL |
+| Disk failure / theft | Nightly `pg_dump` to `/var/backups/headcounter` (kept 7 days). Copy it to an external drive or cloud too |
+| Footage during the outage | If cameras record to SD card or an NVR, export that footage afterwards and replay it (see "Testing with recorded video") to fill the gap |
+
+Also worth doing in the BIOS: set **"Restore on AC power loss" = Power On**,
+so the PC boots by itself when power returns.
+
+---
+
+## Foto Owl
+
+We couldn't find a public Foto Owl API, so ask Foto Owl support whether they
+offer API access or partner integrations for your account. Until then there
+are three ways to connect, in `headcounter/fotoowl.py`:
+
+1. **Export folder**: every new/improved photo is logged in
+   `FOTOOWL_EXPORT_DIR/<event>/manifest.jsonl`, and
+   `python -m headcounter.fotoowl zip` packs an event's photos for manual
+   upload.
+2. **Webhook**: set `FOTOOWL_WEBHOOK_URL` and each photo is POSTed as JSON,
+   signed with HMAC-SHA256 (`X-Headcounter-Signature` header, secret
+   `FOTOOWL_WEBHOOK_SECRET`). Works with Zapier/Make/n8n too.
+3. **API**: once Foto Owl provides an API key and documentation, implement
+   `FotoOwlClient.upload_photo()` and set `FOTOOWL_API_KEY`.
+
+---
+
+## Privacy and the law (India, DPDP Act 2023)
+
+This system processes faces, which are personal data. Before using it:
+
+* **Put up clear signage at every entrance** saying that CCTV with face
+  recognition is used for guest counting, who runs it, how long photos are
+  kept, and who to contact to have their photos deleted.
+* **Agree it with your client** (the host) in writing, and with the venue.
+* **Store nothing extra**: the system keeps only photo crops and face/outfit
+  vectors. No names, phone numbers or other details.
+* **Limit access**: the dashboard and photos require a login. Change the
+  generated password, don't expose port 8000 to the internet, and share
+  photos only with people who need them.
+* **Delete on time**: keep `RETENTION_DAYS` as short as you need. To delete
+  one guest on request, remove their folder and run
+  `DELETE FROM persons WHERE id = 'P-0123' AND event_id = ...;` (cascades to
+  their vectors, sightings and photo records).
+* **Children**: the DPDP Act has stricter rules for children's data. Get
+  the host's consent covering children at the event.
+
+This is not legal advice; check with a lawyer for your situation.
+
+---
+
+## Optional: Docker
+
+If you'd rather use Docker later, `docker-compose.yml` runs the same
+services (PostgreSQL, Redis, processor, dashboard, nightly cleanup/backup)
+with `restart: always`. Needs the NVIDIA Container Toolkit for the GPU.
+
+```bash
+cp .env.example .env    # edit passwords
+docker compose up -d --build
+```
+
+---
+
+## Project layout
+
+```
+headcounter/
+  config.py      settings (.env) and camera YAML
+  ingest.py      camera threads, reconnects, video replay
+  models.py      YOLO11 + ByteTrack, InsightFace, OSNet (pretrained)
+  identity.py    unique IDs, duplicate avoidance, merges
+  counting.py    gate-line in/out, zones
+  photos.py      best photo per guest per camera
+  pipeline.py    main loop and checkpoints
+  db.py          PostgreSQL storage
+  live.py        live numbers in Redis
+  api.py         dashboard + API  (static/index.html)
+  retention.py   delete data after RETENTION_DAYS
+  fotoowl.py     export, webhook, API stub
+db/init/         database schema
+deploy/systemd/  services and timers (default install)
+deploy/docker/   optional Dockerfile
+scripts/         setup, backup, model download
+tests/           unit tests
+```

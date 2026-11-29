@@ -1,0 +1,10 @@
+[Unit]
+Description=Headcounter: delete photos and data older than RETENTION_DAYS
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=headcounter
+WorkingDirectory=/opt/headcounter
+EnvironmentFile=/opt/headcounter/.env
+ExecStart=/opt/headcounter/.venv/bin/python -m headcounter.retention

@@ -1,0 +1,9 @@
+[project]
+name = "headcounter"
+version = "0.1.0"
+description = "De-duplicated guest headcount from venue CCTV"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
