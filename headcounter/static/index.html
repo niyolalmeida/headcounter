@@ -50,31 +50,77 @@
 
     <!-- Current Event: the main dashboard -->
     <section class="page" id="page-event">
-      <header class="page-head">
-        <div>
+      <header class="page-head event-head">
+        <div class="event-title">
+          <p class="kicker">Current event</p>
           <h1 id="event">Current event</h1>
-          <div class="muted" id="event-meta"></div>
-          <span class="muted" id="updated">connecting…</span>
+          <p class="event-sub">
+            <span id="event-meta"></span>
+            <span id="updated">connecting…</span>
+          </p>
         </div>
-        <div class="toolbar">
-          <span class="event-status" id="event-status">Checking…</span>
-          <button type="button" class="btn primary" id="start-event" hidden>Start event</button>
-          <button type="button" class="btn danger" id="stop-event" hidden>Stop event</button>
+        <div class="event-actions">
+          <p class="cams-line"><strong id="cams-connected">–</strong> cameras connected</p>
+          <div class="toolbar">
+            <span class="event-status" id="event-status">Checking…</span>
+            <button type="button" class="btn primary" id="start-event" hidden>Start event</button>
+            <button type="button" class="btn danger" id="stop-event" hidden>Stop event</button>
+          </div>
         </div>
       </header>
-      <section class="stats">
-        <div class="card primary"><div class="muted">Unique guests (confirmed people)</div><div class="big" id="unique">–</div><div class="muted">One per real person, however often they're seen</div></div>
-        <div class="card"><div class="muted">Currently inside</div><div class="big" id="inside">–</div></div>
-        <div class="card"><div class="muted">Confirmed entries</div><div class="big" id="in">–</div></div>
-        <div class="card"><div class="muted">Confirmed exits</div><div class="big" id="out">–</div></div>
-        <div class="card"><div class="muted">Cameras connected</div><div class="big" id="cams-connected">–</div></div>
-        <a class="card review-card" href="#people/review"><div class="muted">Unresolved observations (not counted)</div><div class="big" id="unresolved">–</div><div class="muted"><span id="pending">0</span> to review · <span id="unresolved-crossings">0</span> crossings by unconfirmed people</div></a>
-        <div class="card"><div class="muted">Raw detections</div><div class="big small-big" id="detections">–</div><div class="muted">Person boxes in frames. Technical only, not a guest count.</div></div>
+
+      <section class="guest-hero" aria-labelledby="unique-label">
+        <div class="guest-lead">
+          <p class="kicker" id="unique-label">Unique guests</p>
+          <p class="guest-num" id="unique">–</p>
+          <p class="guest-note">Confirmed people. Counted once each, however often they are seen.</p>
+        </div>
+        <div class="guest-side">
+          <div class="inside-now">
+            <span>Currently inside</span>
+            <strong id="inside">–</strong>
+          </div>
+          <dl class="flow">
+            <div>
+              <dt>Confirmed entries</dt>
+              <dd id="in">–</dd>
+            </div>
+            <div>
+              <dt>Confirmed exits</dt>
+              <dd id="out">–</dd>
+            </div>
+          </dl>
+        </div>
       </section>
-      <div class="two">
-        <div class="card"><h2 class="card-title">Live detection activity</h2><ol id="event-activity" class="activity-list light"></ol></div>
-        <div class="card"><h2 class="card-title">Cameras</h2><div class="cams" id="cams"><span class="muted">No cameras yet</span></div>
-          <h2 class="card-title" style="margin-top:16px">Zones (different guests seen)</h2><div class="cams" id="zones"><span class="muted">No zones yet</span></div></div>
+
+      <section class="event-notes" aria-label="Unresolved and technical counts">
+        <a class="review-line review-card" href="#people/review">
+          <span class="note-k">Unresolved observations</span>
+          <span class="note-num" id="unresolved">–</span>
+          <span class="note-detail"><span id="pending">0</span> to review · <span id="unresolved-crossings">0</span> crossings by unconfirmed people. Not counted.</span>
+          <span class="note-go">Review</span>
+        </a>
+        <p class="raw-line">
+          <span class="note-k">Raw detections</span>
+          <span class="note-num" id="detections">–</span>
+          <span class="note-detail">Person boxes in frames. Technical only, not a guest count.</span>
+        </p>
+      </section>
+
+      <div class="event-board">
+        <div class="event-board-inner">
+          <section class="event-feed" aria-labelledby="activity-heading">
+            <h2 id="activity-heading">Live detection activity</h2>
+            <ol id="event-activity" class="activity-list light"></ol>
+          </section>
+          <section class="event-places">
+            <h2>Cameras</h2>
+            <div class="cams" id="cams"><span class="muted">No cameras yet</span></div>
+            <h2 class="places-next">Zones</h2>
+            <p class="zone-note">Different guests seen in each zone.</p>
+            <div class="cams" id="zones"><span class="muted">No zones yet</span></div>
+          </section>
+        </div>
       </div>
     </section>
 
