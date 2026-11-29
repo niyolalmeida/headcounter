@@ -12,8 +12,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from headcounter.config import Settings  # noqa: E402
+from headcounter.config import Settings, load_env_file  # noqa: E402
 
+load_env_file()
 s = Settings()
 print(f"YOLO: {s.yolo_model}")
 from ultralytics import YOLO  # noqa: E402
@@ -23,7 +24,11 @@ YOLO(s.yolo_model)
 print("InsightFace buffalo_l")
 from insightface.app import FaceAnalysis  # noqa: E402
 
-FaceAnalysis(name="buffalo_l", providers=["CPUExecutionProvider"]).prepare(ctx_id=-1)
+FaceAnalysis(
+    name="buffalo_l",
+    root=os.path.abspath(os.path.join(s.models_dir, "insightface")),
+    providers=["CPUExecutionProvider"],
+).prepare(ctx_id=-1)
 
 if s.osnet_weights and os.path.exists(s.osnet_weights):
     print(f"OSNet weights found: {s.osnet_weights}")

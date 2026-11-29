@@ -1,7 +1,8 @@
 """Live numbers in Redis, read by the dashboard.
 
-Redis runs with append-only persistence (see deploy/redis.conf), but it is
-only a fast cache: the source of truth after a power cut is PostgreSQL.
+Redis is optional: leave REDIS_URL empty (the default on Windows) and the
+dashboard reads the counts from PostgreSQL instead, a few seconds behind.
+Where used, Redis runs with append-only persistence, but it is only a fast cache: the source of truth after a power cut is PostgreSQL.
 If Redis is down the counter keeps working and the dashboard falls back to
 the database."""
 
@@ -30,6 +31,8 @@ class LivePublisher:
         self._next_retry = 0.0
 
     def _redis(self):
+        if not self._url:
+            return None  # Redis not configured (e.g. on Windows): DB only
         if self._client is None and time.time() >= self._next_retry:
             try:
                 import redis

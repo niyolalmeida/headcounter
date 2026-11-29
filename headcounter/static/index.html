@@ -24,6 +24,7 @@
   .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; }
   .person img { width:100%; aspect-ratio:3/4; object-fit:cover; border-radius:8px; background:var(--line); }
   .thumbs { display:flex; gap:4px; margin-top:4px; } .thumbs img { width:32px; height:42px; object-fit:cover; border-radius:4px; cursor:pointer; }
+  .nophoto { aspect-ratio:3/4; border-radius:8px; background:var(--line); display:flex; align-items:center; justify-content:center; text-align:center; padding:8px; }
   .pid { font-weight:600; font-size:14px; margin-top:6px; }
 </style>
 </head>
@@ -46,6 +47,14 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
+// Optional ?event=<slug> shows another event (e.g. a replay test).
+const EVENT = new URLSearchParams(location.search).get("event");
+const q = (path, extra = "") => {
+  const params = new URLSearchParams(extra);
+  if (EVENT) params.set("event", EVENT);
+  const s = params.toString();
+  return s ? `${path}?${s}` : path;
+};
 function render(s) {
   $("event").textContent = s.event_name || s.event || "Headcounter";
   $("unique").textContent = s.unique_guests; $("inside").textContent = s.inside;
@@ -61,24 +70,24 @@ function render(s) {
   }
 }
 let ws, pollTimer;
-function poll() { fetch("/api/live").then(r => r.json()).then(render).catch(() => {}); }
+function poll() { fetch(q("/api/live")).then(r => r.json()).then(render).catch(() => {}); }
 function connect() {
-  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/live");
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + q("/ws/live"));
   ws.onmessage = e => render(JSON.parse(e.data));
   ws.onopen = () => { clearInterval(pollTimer); pollTimer = null; };
   ws.onclose = () => { if (!pollTimer) pollTimer = setInterval(poll, 2000); setTimeout(connect, 5000); };
 }
 async function loadPeople() {
   try {
-    const d = await (await fetch("/api/persons?limit=500")).json();
+    const d = await (await fetch(q("/api/persons", "limit=500"))).json();
     $("ptotal").textContent = `(${d.total})`;
     const grid = $("people"); grid.innerHTML = "";
     for (const p of d.persons) {
       const card = document.createElement("div"); card.className = "card person";
       const best = [...p.photos].sort((a, b) => b.score - a.score)[0];
       const main = document.createElement("img"); main.loading = "lazy"; main.alt = p.id;
-      if (best) main.src = best.url;
-      card.append(main);
+      if (best) { main.src = best.url; card.append(main); }
+      else { const ph = document.createElement("div"); ph.className = "nophoto muted"; ph.textContent = "No clear photo yet"; card.append(ph); }
       const name = document.createElement("div"); name.className = "pid"; name.textContent = p.id; card.append(name);
       const sub = document.createElement("div"); sub.className = "muted";
       sub.textContent = `${p.photos.length} camera${p.photos.length === 1 ? "" : "s"} · since ${new Date(p.first_seen).toLocaleTimeString()}`;
@@ -87,7 +96,7 @@ async function loadPeople() {
       for (const ph of p.photos) { const t = document.createElement("img"); t.src = ph.url; t.title = ph.camera; t.onclick = () => main.src = ph.url; thumbs.append(t); }
       card.append(thumbs); grid.append(card);
     }
-    const z = await (await fetch("/api/zones")).json();
+    const z = await (await fetch(q("/api/zones"))).json();
     const zones = $("zones");
     if (Object.keys(z).length) { zones.innerHTML = ""; for (const [k, v] of Object.entries(z)) { const el = document.createElement("span"); el.className = "pill"; el.textContent = `${k}: ${v} guests`; zones.append(el); } }
   } catch (e) {}

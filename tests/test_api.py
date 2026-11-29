@@ -35,3 +35,18 @@ def test_photo_served_with_login(client):
 def test_photo_path_traversal_blocked(client):
     r = client.get("/photos/..%2F..%2Fetc/x/passwd.jpg", auth=("admin", "secret"))
     assert r.status_code == 404
+
+
+def test_env_file_loader(tmp_path, monkeypatch):
+    from headcounter.config import load_env_file
+
+    (tmp_path / ".env").write_text('﻿# comment\nHC_A=1\nHC_B="two words"\nHC_C=keep\n', encoding="utf-8")
+    monkeypatch.setenv("HC_C", "already-set")
+    monkeypatch.delenv("HC_A", raising=False)
+    monkeypatch.delenv("HC_B", raising=False)
+    load_env_file(tmp_path / ".env")
+    import os
+
+    assert os.environ["HC_A"] == "1"
+    assert os.environ["HC_B"] == "two words"
+    assert os.environ["HC_C"] == "already-set"

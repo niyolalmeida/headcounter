@@ -83,12 +83,19 @@ class Face:
 
 
 class FaceEmbedder:
-    def __init__(self, device: str, min_face_px: int = 36, min_score: float = 0.6):
+    def __init__(self, device: str, min_face_px: int = 36, min_score: float = 0.6, models_dir: str = "models"):
+        import os
+
         from insightface.app import FaceAnalysis
 
         providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if device.startswith("cuda") else ["CPUExecutionProvider"]
         ctx = int(device.split(":")[1]) if device.startswith("cuda:") else (0 if device == "cuda" else -1)
-        self.app = FaceAnalysis(name="buffalo_l", providers=providers, allowed_modules=["detection", "recognition"])
+        self.app = FaceAnalysis(
+            name="buffalo_l",
+            root=os.path.abspath(os.path.join(models_dir, "insightface")),
+            providers=providers,
+            allowed_modules=["detection", "recognition"],
+        )
         self.app.prepare(ctx_id=ctx, det_size=(320, 320))
         self.min_face_px = min_face_px
         self.min_score = min_score

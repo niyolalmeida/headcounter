@@ -12,7 +12,9 @@ weddings and events.
   shot of only that person from each camera.
 * **Survives power cuts**: IDs, counts and photos resume where they stopped.
 * **Keeps photos for 21 days** (configurable), then deletes them.
-* Runs **directly on an Ubuntu machine** (no Docker needed). Docker is optional.
+* Runs on **Windows 10/11** or **Ubuntu**, no Docker needed. Docker is optional.
+
+**New here? Follow [TESTING.md](TESTING.md)**: install, connect a camera, and test with a phone video.
 
 ---
 
@@ -44,7 +46,7 @@ weddings and events.
  └─────────────────────────────────────────────┘
         │                         │
         ▼                         ▼
-   PostgreSQL + pgvector       Redis (live numbers)
+   PostgreSQL                 Redis (optional, live numbers)
    (source of truth)                │
         │                           ▼
         └──────────────► api.py dashboard  http://<machine>:8000
@@ -93,7 +95,7 @@ means stricter (fewer wrong merges, more risk of double-counting).
 
 * A PC with an **NVIDIA GPU** (RTX 3060 12 GB handles about 4–6 cameras at
   ~10 fps; RTX 4070/4080 for 8–16 cameras). CPU-only works for testing only.
-* Ubuntu 22.04 or 24.04.
+* Windows 10/11, or Ubuntu 22.04/24.04.
 * A **UPS** powering the PC, the PoE switch for the cameras, and the router.
   Even 10–15 minutes of backup covers most cuts and lets the machine shut
   down cleanly in a long one.
@@ -102,7 +104,23 @@ means stricter (fewer wrong merges, more risk of double-counting).
 
 ---
 
-## Install (without Docker)
+## Install on Windows
+
+1. Install the NVIDIA driver from nvidia.com (skip on test PCs without one).
+2. Put the code in `C:\headcounter` (Code → Download ZIP on GitHub, or `git clone`).
+3. Double-click **`setup-windows.cmd`**. It installs Python 3.11 and
+   PostgreSQL 16 (via winget), the Python packages and AI models, creates
+   the database and `.env`, and registers scheduled tasks that start the
+   app at boot and restart it if it stops. It prints the dashboard password.
+4. In a command window in that folder, use the `hc` commands:
+   `hc check-camera "rtsp://..."`, `hc start`, `hc logs`, `hc stop`, `hc help`.
+5. Dashboard: http://localhost:8000
+
+Logs are in `data\logs`, photos in `data\photos`, backups in `data\backups`.
+Redis isn't used on Windows: the dashboard reads the live numbers from
+PostgreSQL (updated every few seconds).
+
+## Install on Ubuntu (without Docker)
 
 1. **Install the NVIDIA driver** (skip on CPU-only test machines):
    ```bash
@@ -116,7 +134,7 @@ means stricter (fewer wrong merges, more risk of double-counting).
    cd headcounter
    sudo bash scripts/setup_ubuntu.sh
    ```
-   This installs PostgreSQL 16 + pgvector, Redis, Python packages and the
+   This installs PostgreSQL 16, Redis, Python packages and the
    pretrained models, creates the database, copies the app to
    `/opt/headcounter`, and installs services that start at boot. It prints
    the dashboard password at the end (also saved in `/opt/headcounter/.env`).
@@ -213,14 +231,15 @@ HEADCOUNTER_TEST_DATABASE_URL=postgresql://user:pw@localhost/testdb pytest
 
 ## Database
 
-PostgreSQL with the pgvector extension. Schema: [`db/init/001_schema.sql`](db/init/001_schema.sql).
+Plain PostgreSQL, no extensions. Face and outfit vectors are stored as
+`REAL[]` and matched in memory (fast enough for thousands of guests). Schema: [`db/init/001_schema.sql`](db/init/001_schema.sql).
 
 | Table | What it holds |
 |---|---|
 | `events` | One row per wedding/function, and the last person number issued |
 | `cameras` | Cameras used for each event and their role |
 | `persons` | One row per unique guest: ID, first/last seen, merged duplicates |
-| `embeddings` | Face and outfit vectors (512-d) used for recognition |
+| `embeddings` | Face and outfit vectors (512 numbers each) used for recognition |
 | `sightings` | Where/when each guest was seen, with zone (e.g. `buffet`) |
 | `photos` | Best photo per guest per camera, with quality score |
 | `crossings` | Every in/out crossing at a gate line |
@@ -238,7 +257,7 @@ WHERE e.slug = 'sharma-wedding-2026-12-05' AND zone = 'buffet';
 ## Keeping photos for 2–3 weeks
 
 `RETENTION_DAYS=21` in `.env` (change to 14–30 as you like). Every night at
-03:30 `headcounter-retention.timer` deletes guests not seen for that long:
+03:30 a scheduled job (`Headcounter-nightly` task on Windows, `headcounter-retention.timer` on Ubuntu) deletes guests not seen for that long:
 their photo folders, face/outfit vectors, sightings and photo records. If
 the machine was off at 03:30 it runs when it's back on.
 
@@ -251,14 +270,14 @@ Preview without deleting: `python -m headcounter.retention --dry-run`.
 | Risk | What protects you |
 |---|---|
 | Power cut | UPS on PC + PoE switch + router (hardware, strongly recommended) |
-| Machine restarts | systemd starts PostgreSQL, Redis, the processor and dashboard at boot, in the right order |
-| A service crashes | `Restart=always` brings it back within seconds |
+| Machine restarts | Windows: PostgreSQL is a Windows service and Task Scheduler starts the processor and dashboard at boot. Ubuntu: systemd does the same |
+| A service crashes | It's restarted within seconds (a restart loop in `scripts/windows/run.ps1`, or systemd `Restart=always`) |
 | Camera drops / reboots | Each camera reconnects on its own with backoff; other cameras keep working |
 | Losing guest IDs | Every new guest and their face/outfit vectors are committed to PostgreSQL immediately; on restart all known guests are reloaded, so returning guests keep their IDs and numbering continues (`P-0143` → `P-0144`) |
 | Losing the count | Every crossing is a committed database row; on restart the in/out totals are rebuilt from them. Snapshots every `CHECKPOINT_SECONDS` (5 s) also go to the `counts` table |
 | Half-written photos | Photos are written to a temp file, flushed to disk, then renamed in one step |
-| Redis lost | Redis saves to disk every second; and it's only a cache, the dashboard falls back to PostgreSQL |
-| Disk failure / theft | Nightly `pg_dump` to `/var/backups/headcounter` (kept 7 days). Copy it to an external drive or cloud too |
+| Redis lost | Redis is optional and only a cache; the dashboard falls back to PostgreSQL |
+| Disk failure / theft | Nightly `pg_dump` (`data\backups` on Windows, `/var/backups/headcounter` on Ubuntu), kept 7 days. Copy it to an external drive or cloud too |
 | Footage during the outage | If cameras record to SD card or an NVR, export that footage afterwards and replay it (see "Testing with recorded video") to fill the gap |
 
 Also worth doing in the BIOS: set **"Restore on AC power loss" = Power On**,
@@ -338,7 +357,8 @@ headcounter/
   retention.py   delete data after RETENTION_DAYS
   fotoowl.py     export, webhook, API stub
 db/init/         database schema
-deploy/systemd/  services and timers (default install)
+deploy/systemd/  services and timers (Ubuntu)
+scripts/windows/ Windows setup, hc commands, service runner
 deploy/docker/   optional Dockerfile
 scripts/         setup, backup, model download
 tests/           unit tests

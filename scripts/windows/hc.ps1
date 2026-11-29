@@ -1,0 +1,88 @@
+# Everyday Headcounter commands on Windows. Use through hc.cmd:
+#   hc start | stop | restart | status | logs
+#   hc check-camera "rtsp://user:pass@ip:554/..."
+#   hc replay [event-name]
+#   hc cleanup | backup | help
+param([string]$Command = "help", [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest)
+
+$App = (Resolve-Path "$PSScriptRoot\..\..").Path
+Set-Location $App
+$py = Join-Path $App ".venv\Scripts\python.exe"
+
+# Settings and services need administrator rights: re-open as admin if needed.
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin -and $Command -notin @("help", "status")) {
+    $argList = @("-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", $Command) + ($Rest | ForEach-Object { "`"$_`"" })
+    Start-Process powershell -Verb RunAs -ArgumentList $argList
+    Write-Host "Opened an administrator window to run 'hc $Command'."
+    exit
+}
+function Stop-Service-Process($pattern) {
+    Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
+        Where-Object { $_.CommandLine -like "*$pattern*" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+function Stop-HC($svc) {
+    Stop-ScheduledTask -TaskName "Headcounter-$svc" -ErrorAction SilentlyContinue
+    if ($svc -eq "processor") { Stop-Service-Process "headcounter.pipeline" } else { Stop-Service-Process "headcounter.api" }
+}
+
+switch ($Command) {
+    "start" {
+        Start-ScheduledTask -TaskName "Headcounter-dashboard"
+        Start-ScheduledTask -TaskName "Headcounter-processor"
+        Write-Host "Started. Dashboard: http://localhost:8000   Live log: hc logs"
+    }
+    "stop" {
+        Stop-HC "processor"
+        Write-Host "Camera processing stopped. (Dashboard still running.)"
+    }
+    "restart" {
+        Stop-HC "processor"; Stop-HC "dashboard"
+        Start-Sleep -Seconds 2
+        Start-ScheduledTask -TaskName "Headcounter-dashboard"
+        Start-ScheduledTask -TaskName "Headcounter-processor"
+        Write-Host "Restarted. Dashboard: http://localhost:8000"
+    }
+    "status" {
+        Get-ScheduledTask -TaskName "Headcounter-*" | Select-Object TaskName, State | Format-Table -AutoSize
+    }
+    "logs" {
+        $log = Join-Path $App "data\logs\processor.log"
+        if (-not (Test-Path $log)) { Write-Host "No log yet. Start with: hc start"; exit 1 }
+        Write-Host "Showing the live log (Ctrl+C to stop watching)..."
+        Get-Content $log -Tail 30 -Wait
+    }
+    "check-camera" {
+        if (-not $Rest) { Write-Host 'Usage: hc check-camera "rtsp://user:pass@ip:554/..."'; exit 1 }
+        & $py scripts\check_camera.py $Rest[0]
+    }
+    "replay" {
+        $eventName = if ($Rest) { $Rest[0] } else { "replay-test" }
+        $running = Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Where-Object { $_.CommandLine -like "*headcounter.pipeline*" }
+        if ($running) { Write-Host "Note: live camera processing is also running. Stop it first with 'hc stop' for a faster test." -ForegroundColor Yellow }
+        $env:EVENT_SLUG = $eventName
+        Write-Host "Replaying the videos in config\cameras.replay.yaml as event '$eventName'..."
+        Write-Host "Watch it at: http://localhost:8000/?event=$eventName"
+        & $py -m headcounter.pipeline --cameras config\cameras.replay.yaml
+        Write-Host ""
+        Write-Host "Photos: $App\data\photos\$eventName"
+    }
+    "cleanup" { & $py -m headcounter.retention }
+    "backup" { & $py scripts\backup.py }
+    default {
+        Write-Host @"
+Headcounter commands (run in the headcounter folder):
+  hc check-camera "rtsp://..."   test a camera link and save a picture (camera_check.jpg)
+  hc start                       start counting with the cameras in config\cameras.yaml
+  hc logs                        watch what's happening live
+  hc stop                        stop counting
+  hc restart                     restart after changing settings
+  hc status                      show whether everything is running
+  hc replay [event-name]         test with videos in the videos folder
+  hc cleanup                     delete photos older than RETENTION_DAYS now
+  hc backup                      back up the database now
+Dashboard: http://localhost:8000
+"@
+    }
+}

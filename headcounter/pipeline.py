@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .config import CameraConfig, Settings, load_cameras
+from .config import CameraConfig, Settings, load_cameras, load_env_file
 from .counting import LineCounter, zone_for
 from .identity import IdentityResolver, MemoryStore
 from .photos import BestShotKeeper, crop
@@ -190,7 +190,10 @@ class Processor:
         self.store.touch_persons(dict(self._last_seen))
         self._last_seen.clear()
         snap = self.snapshot(streams)
-        self.store.save_counts(snap["inside"], snap["total_in"], snap["total_out"], snap["unique_guests"])
+        self.store.save_counts(
+            snap["inside"], snap["total_in"], snap["total_out"], snap["unique_guests"],
+            {"cameras": snap["cameras"], "event_name": snap["event_name"]},
+        )
         if self.publisher:
             self.publisher.publish(snap)
         self.resolver.end_stale_tracks(now)
@@ -219,7 +222,7 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
 
     tracker = PersonTracker(settings.yolo_model, settings.device, settings.yolo_confidence)
     try:
-        face = FaceEmbedder(settings.device)
+        face = FaceEmbedder(settings.device, models_dir=settings.models_dir)
     except Exception as exc:  # noqa: BLE001
         log.warning("face recognition unavailable (%s); using outfit matching only", exc)
         face = None
@@ -273,6 +276,7 @@ def main() -> None:
     ap.add_argument("--max-seconds", type=float, default=None)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    load_env_file()
     settings = Settings()
     if args.cameras:
         settings.cameras_file = args.cameras
