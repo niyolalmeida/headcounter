@@ -160,12 +160,13 @@ uvicorn headcounter.api:app --port 8000
 
 ## Testing with recorded video
 
+**Step-by-step guide, including a quick test with a phone video: [TESTING.md](TESTING.md).**
+
 Before a real event, replay footage from a past wedding:
 
 1. Put the videos in `videos/`, e.g. `videos/entrance.mp4` and `videos/hall.mp4`.
-2. Edit `config/cameras.replay.yaml` to match (files are replayed at their
-   recorded speed; set `realtime: false` to process every frame on a slow
-   machine).
+2. Edit `config/cameras.replay.yaml` to match (it processes every frame;
+   set `realtime: true` to replay at recorded speed like a live camera).
 3. Run without touching the database, saving photos only:
    ```bash
    EVENT_SLUG=replay-test PHOTO_ROOT=data/photos \

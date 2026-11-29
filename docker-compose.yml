@@ -34,7 +34,7 @@ services:
       - ./data:/data
       - ./config:/app/config:ro
       - ./models:/models
-      - ./videos:/videos:ro
+      - ./videos:/app/videos:ro
       - insightface:/root/.insightface
     depends_on:
       db: { condition: service_healthy }

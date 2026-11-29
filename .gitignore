@@ -6,7 +6,8 @@ data/
 models/*.pt
 models/*.pth
 models/*.onnx
-videos/
+videos/*
+!videos/.gitkeep
 .pytest_cache/
 appendonlydir/
 dump.rdb
