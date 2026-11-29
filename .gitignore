@@ -11,3 +11,6 @@ videos/*
 .pytest_cache/
 appendonlydir/
 dump.rdb
+
+# Holds camera passwords: never commit
+config/cameras.yaml
