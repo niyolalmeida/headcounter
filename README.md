@@ -13,8 +13,8 @@ weddings and events.
   event, recognised by body and clothing appearance (no face recognition,
   no names), so nobody is counted twice: not when they stand in view for an
   hour, walk past again, show up on another camera, or leave and come back.
-* **One folder per guest** (`People/GUEST_001/photos/`), with one photo per camera of
-  only that person, plus `metadata.json`. Browse them on the **People** page.
+* **One folder per guest** (`People/GUEST_001/photos/`), with up to 5 photos per
+  camera of only that person, plus `metadata.json`. Browse them on the **People** page.
 * **Unsure? Not counted.** A match the system isn't sure about goes to a
   review queue instead of changing the count.
 * **Survives power cuts**: IDs, counts and photos resume where they stopped.
@@ -162,8 +162,11 @@ missed detections (very crowded halls, unusual camera angles, low light).
 
 1. **A camera track is not a person.** A new track must last at least
    `MIN_TRACK_FRAMES` frames and `MIN_TRACK_SECONDS` seconds and give
-   `MIN_TRACK_SAMPLES` clean (not overlapped, big enough) appearance
-   samples before anything is decided. Brief false detections never become
+   `MIN_TRACK_SAMPLES` clean appearance samples before anything is decided.
+   A sample is taken only from a clean view of one whole person: tall enough
+   for the camera's resolution (`REID_MIN_HEIGHT_PX`, automatic by default),
+   shaped like one person, a confident detection, not overlapped by anyone,
+   not cut off at the left, right or top of the picture, and not blurred. Brief false detections never become
    guests.
 2. The decision uses the average of up to 12 samples, never one frame.
 3. That average is compared with every known guest:
@@ -176,16 +179,28 @@ missed detections (very crowded halls, unusual camera angles, low light).
    guest, even in matching outfits.
 5. When ByteTrack gives one person a new number mid-walk (same camera, same
    spot, within 3 s), the person continues.
-6. **Camera-to-camera walks**: if a borderline match (within
-   0.04 below `REID_MATCH_THRESHOLD`) is the only close guest, and that
-   guest was last seen on a *different* camera within `TRANSITION_SECONDS`
-   (default 180) and is not in view anywhere now, it is accepted as the
-   same guest (`appearance+transition`). The same look after a long gap,
-   or with a second close candidate, still goes to review.
-7. Two cameras seeing a new person at once: the second waits for the first
+6. **Same colours on every camera**: each camera's colour cast and
+   brightness (warm hall lights, daylight at the door, a camera that runs
+   blue or dark) are measured from its whole picture, averaged over time,
+   and person crops are corrected before they are compared. Saved photos are
+   not changed. `COLOUR_CORRECTION=off` switches it off.
+7. **Venue layout and walking time**: a guest who left one camera's view a
+   short while ago (`TRANSITION_SECONDS`, default 180) and is not in view
+   anywhere now is "in transit". When someone appears on another camera,
+   these guests are looked at first: the closest one is accepted below
+   `REID_MATCH_THRESHOLD` (down to 40% of the way to `REID_NEW_THRESHOLD`,
+   e.g. 0.716 for 0.78 / 0.62) if it is clearly closer than every other
+   guest, in transit or not (`appearance+transition`). Camera roles give
+   the layout: after an EXIT camera, the next camera a guest can appear on
+   is an ENTRY camera. The same look after a long gap, a lookalike further
+   below, or two guests in transit who both fit still go to review.
+8. **Many views per guest**: each guest keeps up to 8 distinct appearance
+   views from every camera (48 in total), so a guest first seen for a long
+   time at the entrance still has room for views from the hall and buffet.
+9. Two cameras seeing a new person at once: the second waits for the first
    decision and matches it, so one ID and one folder.
-8. Duplicate boxes on one person (overlap ≥ 70%) count once.
-9. Numbers come from a locked counter row in PostgreSQL, with a unique
+10. Duplicate boxes on one person (overlap ≥ 70%) count once.
+11. Numbers come from a locked counter row in PostgreSQL, with a unique
    (event, number) constraint, so two cameras can never get the same number.
 
 The thresholds default per matcher (OSNet 0.70 / 0.55, colour 0.88 / 0.75);
@@ -214,14 +229,18 @@ Higher means stricter: fewer wrong merges, more reviews.
 
 ```
 data/events/<Event ID>/People/GUEST_001/photos/GUEST_001_<camera>.jpg
+                                              /GUEST_001_<camera>_2.jpg ... _5.jpg
                                        /metadata.json
                      /People/GUEST_002/...
                           /Review/review_<n>.jpg   (uncertain, waiting for review)
 ```
 
-* A folder is created only when a person is confirmed. One photo per camera:
-  the best crop of only that person (sharp, large, whole body, not
-  overlapped), replaced only by a clearly better shot.
+* A folder is created only when a person is confirmed. Up to
+  `PHOTOS_PER_CAMERA` (default 5) photos per camera, each a crop of only that
+  person (sharp, large, not overlapped, not cut off at the left, right or
+  top), at least `PHOTO_MIN_GAP_SECONDS` (default 2) apart. A clearly better
+  shot of the same moment replaces that moment's photo; once all are taken,
+  only a clearly better shot replaces the weakest.
 * `metadata.json` holds the ID, event, first/last detected, cameras, status
   (Inside/Exited/Unknown), entries and exits, the entry/exit history, and
   for each photo its camera, time saved, quality score and size. PostgreSQL is the source of
@@ -367,8 +386,9 @@ journey is checked in a real browser by `tests/frontend/journey_check.js`
 See "People folders" above for the layout. In short:
 
 * One folder per confirmed guest, containing only that guest.
-* One photo per camera (`photos/GUEST_001_entrance.jpg`), replaced only when a
-  clearly better shot comes along (sharper, larger, whole body in view).
+* Up to 5 photos per camera (`photos/GUEST_001_entrance.jpg`, `_2.jpg` ...),
+  taken a few seconds apart; the weakest is replaced only when a clearly
+  better shot comes along (sharper, larger, whole body in view).
 * Crops where another person overlaps the guest are skipped, so photos never
   show two people.
 * The People page shows every guest folder with its photos. To pack an

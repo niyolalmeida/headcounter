@@ -266,3 +266,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS crossings_dedupe_key ON crossings (event_id, d
 -- observations (review queue) and rejected ones ("not a person").
 ALTER TABLE identity_matches ADD COLUMN IF NOT EXISTS observation_key TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS identity_matches_observation_key ON identity_matches (event_id, observation_key) WHERE observation_key IS NOT NULL;
+
+-- Several snapshots per guest per camera (GUEST_001_hall.jpg, GUEST_001_hall_2.jpg ...).
+-- Existing photos become snapshot 1; nothing is deleted.
+ALTER TABLE photos ADD COLUMN IF NOT EXISTS slot INTEGER NOT NULL DEFAULT 1;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+        WHERE i.indrelid = 'photos'::regclass AND i.indisprimary AND a.attname = 'slot'
+    ) THEN
+        ALTER TABLE photos DROP CONSTRAINT IF EXISTS photos_pkey;
+        ALTER TABLE photos ADD PRIMARY KEY (event_id, person_id, camera_id, slot);
+    END IF;
+END $$;

@@ -349,7 +349,7 @@ async function showPerson(pid) {
   v.append(head);
   v.append(el("h2", null, `Photos (${p.photos.length})`));
   const gal = el("div", "gallery");
-  if (!p.photos.length) gal.append(el("p", "muted", "No clear photo of this person yet. One is saved per camera when the person is seen alone and large enough."));
+  if (!p.photos.length) gal.append(el("p", "muted", "No clear photo of this person yet. Up to 5 per camera are saved when the person is seen whole, alone, sharp and large enough."));
   for (const ph of p.photos) {
     const fig = el("figure", "shot");
     const a = el("a"); a.href = ph.url; a.target = "_blank"; a.rel = "noopener";

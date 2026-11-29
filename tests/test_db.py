@@ -93,9 +93,9 @@ def test_embeddings_of_another_matcher_are_not_loaded(store):
     store.add_embedding(pid, "outfit", unit(1), "cam")
     store.embedding_model = "color"
     store.add_embedding(pid, "outfit", unit(2, 768), "cam")
-    assert [v.size for _, _, v in store.load_embeddings()] == [768]
+    assert [r[2].size for r in store.load_embeddings()] == [768]
     store.embedding_model = "osnet"
-    assert [v.size for _, _, v in store.load_embeddings()] == [512]
+    assert [r[2].size for r in store.load_embeddings()] == [512]
 
 
 def test_merge_moves_everything_to_the_kept_person(store):
@@ -117,7 +117,7 @@ def test_merge_moves_everything_to_the_kept_person(store):
     assert store.save_track("hall", "s1", 5, None, "unconfirmed", None, 10.0, 14.0, 40) == ref
     store.upsert_photo(first, "hall", "/x/hall.jpg", 0.6, 10, 20)
     store.upsert_photo(first, "hall", "/x/hall.jpg", 0.7, 10, 20)
-    assert (first, "hall", pytest.approx(0.7)) in store.photo_scores()
+    assert (first, "hall", 1, pytest.approx(0.7)) in store.photo_scores()
 
 
 def test_identity_changes_report_people_page_edits(store):
@@ -128,7 +128,7 @@ def test_identity_changes_report_people_page_edits(store):
     store.add_embedding(b, "outfit", unit(2), "cam")
     store.merge_persons(b, a)
     last, new, merges, active = store.identity_changes(since)
-    assert last > since and [p for p, _ in new] == [a]  # b's vector moved to a
+    assert last > since and [r[0] for r in new] == [a]  # b's vector moved to a
     assert merges == [(b, a)] and active == {a}
 
 
@@ -167,6 +167,22 @@ def test_old_ids_and_photo_folders_are_upgraded(store, tmp_path):
     assert new.read_bytes() == b"\xff\xd8old" and not old.exists()
     assert db.execute("SELECT path FROM photos WHERE event_id = %s", (eid,), fetch="one") == (str(new),)
     assert migrate_legacy_photos(db, events) == 0  # safe to repeat
+
+
+def test_several_photos_per_camera_survive_a_restart(store):
+    pid = store.create_person("gate", 0.0)
+    for slot, score in ((1, 0.4), (2, 0.9), (3, 0.6)):
+        store.upsert_photo(pid, "gate", f"/x/{pid}_gate_{slot}.jpg", score, 10, 20, slot)
+    store.upsert_photo(pid, "gate", f"/x/{pid}_gate_3.jpg", 0.7, 10, 20, 3)  # slot 3 replaced, not added
+    store.db.apply_schema()  # the upgrade runs again on every start
+    store.db.apply_schema()
+    rows = sorted(r for r in store.photo_scores() if r[0] == pid)
+    assert rows == [(pid, "gate", 1, 0.4), (pid, "gate", 2, 0.9), (pid, "gate", 3, pytest.approx(0.7))]
+    pk = store.db.execute(
+        """SELECT array_agg(a.attname ORDER BY a.attname) FROM pg_index i
+           JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+           WHERE i.indrelid = 'photos'::regclass AND i.indisprimary""", fetch="one")[0]
+    assert sorted(pk) == ["camera_id", "event_id", "person_id", "slot"]
 
 
 def test_000001_folders_become_guest_001(store, tmp_path):
@@ -262,8 +278,28 @@ def test_merge_keeps_lower_number_and_best_photo(people, store):
     r = c.post(f"/api/people/{b}/merge", json={"into": a}).json()
     assert (r["kept"], r["removed"]) == (a, b)
     assert not disk.person_dir(b).exists()
-    assert disk.photo_path(a, "gate").read_bytes() == b"\xff\xd8" + b.encode()  # the better shot
+    # Both snapshots are kept (several views per camera); the better one comes first.
+    photos = c.get(f"/api/people/{a}").json()["photos"]
+    assert [p["file"] for p in photos] == [f"{a}_gate_2.jpg", f"{a}_gate.jpg"]
+    assert c.get(photos[0]["url"]).content == b"\xff\xd8" + b.encode()
     assert c.get("/api/people").json()["total"] == 1
+
+
+def test_merge_with_one_photo_per_camera_keeps_only_the_best(people, store, monkeypatch):
+    monkeypatch.setenv("PHOTOS_PER_CAMERA", "1")
+    import headcounter.api as api
+
+    importlib.reload(api)
+    from fastapi.testclient import TestClient
+
+    c = TestClient(api.app)
+    c.auth = ("admin", "secret")
+    _, disk = people
+    a = add_person(store, disk, cam="gate", score=0.3)
+    b = add_person(store, disk, cam="gate", score=0.9)
+    assert c.post(f"/api/people/{b}/merge", json={"into": a}).json()["kept"] == a
+    assert disk.photo_path(a, "gate").read_bytes() == b"\xff\xd8" + b.encode()  # the better shot
+    assert [r[:3] for r in store.photo_scores()] == [(a, "gate", 1)]
 
 
 def test_review_same_new_and_dismiss(people, store):

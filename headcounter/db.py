@@ -122,11 +122,11 @@ class PostgresStore:
 
     def load_embeddings(self):
         rows = self.db.execute(
-            "SELECT person_id, kind, embedding FROM embeddings WHERE event_id = %s AND (model IS NULL OR model = %s OR %s::text IS NULL) ORDER BY id",
+            "SELECT person_id, kind, embedding, camera_id FROM embeddings WHERE event_id = %s AND (model IS NULL OR model = %s OR %s::text IS NULL) ORDER BY id",
             (self.event_id, self.embedding_model, self.embedding_model),
             fetch="all",
         )
-        return [(p, k, np.asarray(v, np.float32)) for p, k, v in rows]
+        return [(p, k, np.asarray(v, np.float32), c) for p, k, v, c in rows]
 
     def load_persons(self):
         rows = self.db.execute(
@@ -148,13 +148,14 @@ class PostgresStore:
         """What the People page changed since the last call: new vectors (from
         reviews), merges, and the set of persons that still exist."""
         new = self.db.execute(
-            """SELECT id, person_id, embedding FROM embeddings WHERE event_id = %s AND id > %s AND kind = 'outfit'
+            """SELECT id, person_id, embedding, camera_id FROM embeddings WHERE event_id = %s AND id > %s AND kind = 'outfit'
                AND (model IS NULL OR model = %s OR %s::text IS NULL) ORDER BY id""",
             (self.event_id, since_embedding_id, self.embedding_model, self.embedding_model),
             fetch="all",
         )
         last = max([since_embedding_id] + [r[0] for r in new])
-        return last, [(p, np.asarray(v, np.float32)) for _, p, v in new], list(self.load_merges()), set(self.load_persons())
+        return (last, [(p, np.asarray(v, np.float32), c) for _, p, v, c in new], list(self.load_merges()),
+                set(self.load_persons()))
 
     def max_embedding_id(self) -> int:
         row = self.db.execute("SELECT coalesce(max(id), 0) FROM embeddings WHERE event_id = %s", (self.event_id,), fetch="one")
@@ -248,19 +249,20 @@ class PostgresStore:
         )
         return row is not None
 
-    def upsert_photo(self, person_id: str, camera_id: str, path: str, score: float, width: int, height: int) -> None:
+    def upsert_photo(self, person_id: str, camera_id: str, path: str, score: float, width: int, height: int,
+                     slot: int = 1) -> None:
         self.db.execute(
-            """INSERT INTO photos (event_id, person_id, camera_id, path, score, width, height)
-               VALUES (%s, %s, %s, %s, %s, %s, %s)
-               ON CONFLICT (event_id, person_id, camera_id) DO UPDATE
+            """INSERT INTO photos (event_id, person_id, camera_id, slot, path, score, width, height)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (event_id, person_id, camera_id, slot) DO UPDATE
                SET path = EXCLUDED.path, score = EXCLUDED.score, width = EXCLUDED.width,
                    height = EXCLUDED.height, updated_at = now()""",
-            (self.event_id, person_id, camera_id, path, score, width, height),
+            (self.event_id, person_id, camera_id, slot, path, score, width, height),
         )
 
     def photo_scores(self):
         return self.db.execute(
-            "SELECT person_id, camera_id, score FROM photos WHERE event_id = %s", (self.event_id,), fetch="all"
+            "SELECT person_id, camera_id, slot, score FROM photos WHERE event_id = %s", (self.event_id,), fetch="all"
         )
 
     def add_detection_event(self, ev: dict) -> None:

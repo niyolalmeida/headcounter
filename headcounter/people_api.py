@@ -221,23 +221,39 @@ def build_people_router(settings: Settings, require_login, db_func, event_id_fun
             raise HTTPException(status_code=404, detail="both people must exist")
         source, target = max(pid, other), min(pid, other)
         photos = db.execute(
-            "SELECT person_id, camera_id, path, score FROM photos WHERE event_id = %s AND person_id = ANY(%s)",
+            "SELECT person_id, camera_id, slot, path, score, width, height FROM photos WHERE event_id = %s AND person_id = ANY(%s)",
             (eid, [source, target]), fetch="all",
         )
         from .db import merge_persons
 
         merge_persons(db, eid, source, target)
-        best = {}
-        for person, cam, path, score in photos:
-            if cam not in best or score > best[cam][2] or (score == best[cam][2] and person == target):
-                best[cam] = (person, path, score)
-        for cam, (person, path, score) in best.items():
-            if person == source and Path(path).is_file():
-                dest = store.move_photo(Path(path), target, cam)
+        # Per camera, keep the best snapshots of both folders (up to the usual number).
+        keep_n = max(1, settings.photos_per_camera)
+        by_cam: dict[str, list] = {}
+        for row in photos:
+            by_cam.setdefault(row[1], []).append(row)
+        for cam, rows in by_cam.items():
+            rows.sort(key=lambda r: (-float(r[4]), r[0] != target))
+            kept, dropped = rows[:keep_n], rows[keep_n:]
+            target_slots = {r[2] for r in kept if r[0] == target}
+            free = (i for i in range(1, keep_n + len(rows) + 1) if i not in target_slots)
+            for person, _, slot, path, score, width, height in dropped:
+                if person == target:
+                    db.execute("DELETE FROM photos WHERE event_id = %s AND person_id = %s AND camera_id = %s AND slot = %s",
+                               (eid, target, cam, slot))
+                    Path(path).unlink(missing_ok=True)
+            for person, _, slot, path, score, width, height in kept:
+                if person != source or not Path(path).is_file():
+                    continue
+                new_slot = next(free)
+                dest = store.move_photo(Path(path), target, cam, new_slot)
                 db.execute(
-                    """INSERT INTO photos (event_id, person_id, camera_id, path, score) VALUES (%s, %s, %s, %s, %s)
-                       ON CONFLICT (event_id, person_id, camera_id) DO UPDATE SET path = EXCLUDED.path, score = EXCLUDED.score, updated_at = now()""",
-                    (eid, target, cam, str(dest), score),
+                    """INSERT INTO photos (event_id, person_id, camera_id, slot, path, score, width, height)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (event_id, person_id, camera_id, slot) DO UPDATE
+                       SET path = EXCLUDED.path, score = EXCLUDED.score, width = EXCLUDED.width,
+                           height = EXCLUDED.height, updated_at = now()""",
+                    (eid, target, cam, new_slot, str(dest), score, width, height),
                 )
         store.remove_person(source)
         refresh_metadata(slug, eid, store, [target])
