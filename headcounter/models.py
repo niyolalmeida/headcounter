@@ -1,7 +1,7 @@
 """Pretrained AI models. No training is needed.
 
 * Person detection: Ultralytics YOLO11 (COCO-pretrained; class 0 = person).
-* Tracking inside each camera: ByteTrack (via the `supervision` package).
+* Tracking inside each camera: ByteTrack (built into Ultralytics).
 * Face embedding: InsightFace "buffalo_l" (RetinaFace detector + ArcFace).
 * Outfit embedding: OSNet person re-ID (torchreid). If OSNet isn't
   installed, a colour-histogram embedding is used instead (weaker, but it
@@ -30,43 +30,49 @@ class Detection:
 
 
 class PersonTracker:
-    """YOLO detection + one ByteTrack instance per camera."""
+    """YOLO11 detection + ByteTrack, using Ultralytics' built-in tracker.
 
-    def __init__(self, model_path: str, device: str, confidence: float, fps: int = 15):
-        from ultralytics import YOLO
+    Each camera gets its own model instance so its tracker state (track IDs)
+    stays separate. The weights are small (yolo11s ~ 20 MB), so this is cheap.
+    """
 
-        self.model = YOLO(model_path)
+    def __init__(self, model_path: str, device: str, confidence: float, tracker_cfg: str = "bytetrack.yaml"):
+        self.model_path = model_path
         self.device = device
         self.confidence = confidence
-        self.fps = fps
-        self._trackers: dict[str, object] = {}
+        self.tracker_cfg = tracker_cfg
+        self._models: dict[str, object] = {}
 
-    def _tracker(self, camera_id: str):
-        import supervision as sv
+    def _model(self, camera_id: str):
+        if camera_id not in self._models:
+            from ultralytics import YOLO
 
-        if camera_id not in self._trackers:
-            self._trackers[camera_id] = sv.ByteTrack(frame_rate=self.fps)
-        return self._trackers[camera_id]
+            self._models[camera_id] = YOLO(self.model_path)
+        return self._models[camera_id]
+
+    def detect(self, camera_id: str, image: np.ndarray) -> list[Detection]:
+        res = self._model(camera_id).track(
+            image,
+            persist=True,
+            tracker=self.tracker_cfg,
+            classes=[0],
+            conf=self.confidence,
+            device=self.device,
+            verbose=False,
+        )[0]
+        boxes = res.boxes
+        if boxes is None or boxes.id is None:
+            return []
+        xyxy = boxes.xyxy.cpu().numpy()
+        ids = boxes.id.int().cpu().numpy()
+        confs = boxes.conf.cpu().numpy()
+        return [
+            Detection(int(t), tuple(float(v) for v in b), float(c))
+            for b, t, c in zip(xyxy, ids, confs)
+        ]
 
     def detect_batch(self, camera_ids: list[str], images: list[np.ndarray]) -> list[list[Detection]]:
-        """Detect people in several cameras' frames in one GPU call."""
-        import supervision as sv
-
-        results = self.model.predict(
-            images, classes=[0], conf=self.confidence, device=self.device, verbose=False
-        )
-        out = []
-        for cam, res in zip(camera_ids, results):
-            dets = sv.Detections.from_ultralytics(res)
-            tracked = self._tracker(cam).update_with_detections(dets)
-            out.append(
-                [
-                    Detection(int(tid), tuple(float(v) for v in box), float(conf))
-                    for box, tid, conf in zip(tracked.xyxy, tracked.tracker_id, tracked.confidence)
-                    if tid is not None
-                ]
-            )
-        return out
+        return [self.detect(c, im) for c, im in zip(camera_ids, images)]
 
 
 @dataclass
@@ -88,17 +94,39 @@ class FaceEmbedder:
         self.min_score = min_score
 
     def __call__(self, person_crop: np.ndarray) -> Face | None:
-        faces = self.app.get(person_crop)
-        best = None
-        for f in faces:
-            x1, y1, x2, y2 = f.bbox
-            if (x2 - x1) < self.min_face_px or f.det_score < self.min_score:
-                continue
-            if best is None or (x2 - x1) > (best.bbox[2] - best.bbox[0]):
-                best = f
+        faces = [
+            f for f in self.app.get(person_crop)
+            if (f.bbox[2] - f.bbox[0]) >= self.min_face_px and f.det_score >= self.min_score
+        ]
+        best = pick_own_face(faces, person_crop.shape[1], person_crop.shape[0])
         if best is None:
             return None
         return Face(np.asarray(best.normed_embedding, np.float32), frontal_score(best.kps), tuple(best.bbox))
+
+
+def pick_own_face(faces, crop_w: int, crop_h: int):
+    """Choose the face that belongs to the person in this crop.
+
+    A person box can include a neighbour's face. The person's own face sits
+    in the top part of the box, near the middle. If two faces fit that
+    description equally well, it's ambiguous and no face is used, rather
+    than risk giving this person someone else's identity.
+    """
+    candidates = []
+    for f in faces:
+        cx = (f.bbox[0] + f.bbox[2]) / 2 / crop_w
+        cy = (f.bbox[1] + f.bbox[3]) / 2 / crop_h
+        if cy > 0.45:
+            continue
+        candidates.append((abs(cx - 0.5), f))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda c: c[0])
+    if len(candidates) > 1 and candidates[1][0] - candidates[0][0] < 0.15:
+        return None
+    if candidates[0][0] > 0.3:
+        return None
+    return candidates[0][1]
 
 
 def frontal_score(kps: np.ndarray) -> float:

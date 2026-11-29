@@ -127,6 +127,7 @@ class Processor:
 
         h, w = image.shape[:2]
         boxes = [d.box for d in detections]
+        visible = {d.track_id for d in detections}
         for i, d in enumerate(detections):
             person_crop = crop(image, d.box, pad=0.0)
             if person_crop.size == 0:
@@ -143,6 +144,7 @@ class Processor:
                 camera_id, d.track_id, now,
                 face=face.embedding if face else None,
                 outfit=outfit,
+                visible=visible,
             )
 
             foot = (((d.box[0] + d.box[2]) / 2) / w, d.box[3] / h)
