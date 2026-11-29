@@ -37,7 +37,7 @@ def test_one_person_for_30_seconds_is_one_person():
     store, r = make()
     alice = unit(1)
     ids = {r.observe("cam1", 1, i * 0.2, appearance=near(alice, 0.3, i), visible={1}) for i in range(150)}
-    assert ids - {None} == {"000001"}
+    assert ids - {None} == {"GUEST_001"}
     assert r.unique_count == 1 and store.seq == 1
 
 
@@ -68,7 +68,7 @@ def test_walking_past_the_same_camera_again_keeps_the_id():
     r.end_stale_tracks(100.0)
     b = walk(r, "cam1", 17, 120.0, bob, seed=2)   # new ByteTrack number
     c = walk(r, "cam1", 40, 600.0, bob, seed=3)
-    assert a == b == c == "000001"
+    assert a == b == c == "GUEST_001"
     assert r.unique_count == 1
 
 
@@ -86,7 +86,7 @@ def test_leaving_and_returning_keeps_the_original_id():
     a = walk(r, "entrance", 1, 0.0, carol, seed=1)
     r.end_stale_tracks(1000.0)
     b = walk(r, "entrance", 99, 3600.0, carol, seed=2)
-    assert a == b == "000001"
+    assert a == b == "GUEST_001"
 
 
 def test_two_different_people_together_get_two_ids():
@@ -97,7 +97,7 @@ def test_two_different_people_together_get_two_ids():
         t = i * 0.2
         ids.add(r.observe("cam1", 1, t, appearance=near(p1, 0.25, i), visible={1, 2}))
         ids.add(r.observe("cam1", 2, t, appearance=near(p2, 0.25, 100 + i), visible={1, 2}))
-    assert ids - {None} == {"000001", "000002"}
+    assert ids - {None} == {"GUEST_001", "GUEST_002"}
 
 
 def test_people_in_the_same_frame_are_never_one_person_even_if_they_look_alike():
@@ -117,7 +117,7 @@ def test_two_cameras_seeing_a_new_person_at_once_create_one_person():
         t = i * 0.2
         ids.add(r.observe("cam1", 1, t, appearance=near(dave, 0.25, i), visible={1}))
         ids.add(r.observe("cam2", 7, t, appearance=near(dave, 0.25, 50 + i), visible={7}))
-    assert ids - {None} == {"000001"}
+    assert ids - {None} == {"GUEST_001"}
     assert store.seq == 1
 
 
@@ -129,10 +129,10 @@ def test_uncertain_match_is_not_counted_and_goes_to_review():
     lookalike = mix(eve, unit(10), 0.70)  # between the two thresholds
     assert walk(r, "cam2", 3, 200.0, lookalike, noise=0.02) is None
     d = r.pop_decision("cam2", 3)
-    assert d["result"] == "uncertain" and d["candidate"] == "000001" and d["person_id"] is None
+    assert d["result"] == "uncertain" and d["candidate"] == "GUEST_001" and d["person_id"] is None
     assert r.unique_count == 1
     ended = r.end_stale_tracks(300.0)
-    assert [(t.track_id, t.state, t.candidate) for t in ended] == [(3, "uncertain", "000001")]
+    assert [(t.track_id, t.state, t.candidate) for t in ended] == [(3, "uncertain", "GUEST_001")]
     assert ended[0].embedding() is not None
 
 
@@ -157,7 +157,7 @@ def test_new_track_number_at_the_same_spot_continues_the_person():
     # (turned around), not enough for a confident appearance match.
     turned = mix(frank, unit(15), 0.70)
     b = walk(r, "cam1", 2, 2.4 + 0.6, turned, box=(0.41, 0.2, 0.51, 0.9), noise=0.02)
-    assert a == b == "000001"
+    assert a == b == "GUEST_001"
     assert r.pop_decision("cam1", 2)["method"] == "continuity"
 
 
@@ -165,7 +165,7 @@ def test_clearly_different_person_at_the_same_spot_is_new():
     _, r = make()
     walk(r, "cam1", 1, 0.0, unit(16))
     b = walk(r, "cam1", 2, 3.0, unit(17))
-    assert b == "000002"
+    assert b == "GUEST_002"
 
 
 def test_ids_survive_a_restart():
@@ -205,7 +205,7 @@ def test_decisions_are_reported_once():
     _, r = make()
     walk(r, "cam1", 1, 0.0, unit(50))
     d = r.pop_decision("cam1", 1)
-    assert d["result"] == "new" and d["person_id"] == "000001"
+    assert d["result"] == "new" and d["person_id"] == "GUEST_001"
     assert r.pop_decision("cam1", 1) is None
     r.end_stale_tracks(100.0)
     walk(r, "cam2", 4, 200.0, unit(50), seed=2)
@@ -217,10 +217,10 @@ def test_vectors_from_another_matcher_are_ignored_not_a_crash():
     from headcounter.identity import Gallery
 
     g = Gallery()
-    g.add("000001", unit(1)[:100])  # e.g. older colour vector
-    assert g.best(unit(2)) == (None, -1.0) and g.best_for(unit(2), "000001") == -1.0
-    g.add("000002", unit(2))  # the current matcher's vector replaces it
-    assert g.best(unit(2))[0] == "000002" and g.persons() == {"000002"}
+    g.add("GUEST_001", unit(1)[:100])  # e.g. older colour vector
+    assert g.best(unit(2)) == (None, -1.0) and g.best_for(unit(2), "GUEST_001") == -1.0
+    g.add("GUEST_002", unit(2))  # the current matcher's vector replaces it
+    assert g.best(unit(2))[0] == "GUEST_002" and g.persons() == {"GUEST_002"}
 
 
 def test_two_look_alikes_in_one_frame_after_a_restart_are_sorted_out():

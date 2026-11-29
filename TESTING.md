@@ -42,13 +42,17 @@ Wi-Fi: `http://<PC-IP>:8000` (find the IP with `ipconfig`, the
 "IPv4 Address" line). Login: `admin` and the password from step 1.
 Lost the password? See "Forgot the dashboard password" below.
 
-### 4. Connect your first CCTV camera
+### 4. Create the event and connect your cameras
 
-1. Click **Cameras** in the left menu. With no cameras it says
-   "No cameras connected yet". If you see cameras called *hall* or
-   *buffet*, those are old examples: click **Edit → Remove camera**
-   (click twice) on each.
-2. Click **+ Add camera**.
+Everything is done on the website; you never edit a file.
+
+1. Click **All events** in the left menu, then **+ CREATE NEW EVENT**.
+   Enter the **Event Name** (e.g. `Sharma Wedding`) and **Event Host**
+   (e.g. `Sharma family`) and click **CREATE EVENT**. The event gets a
+   permanent Event ID (e.g. `sharma-wedding-3f9a`) and the Cameras page
+   opens. (Upgraded from an older version? Your old cameras are already
+   in an event: open it from **All events**.)
+2. Click **+ ADD CAMERA**.
 3. **Camera name**: e.g. `Main entrance`. **Location / zone**: e.g. `Gate 1`.
 4. **Camera link (RTSP)**: paste your link, e.g.
    `rtsp://USER:PASSWORD@CAMERA-IP:554/Streaming/Channels/102`.
@@ -56,16 +60,25 @@ Lost the password? See "Forgot the dashboard password" below.
    one (`.../102` instead of `.../101` on Hikvision, `subtype=1` on Dahua):
    a smaller picture is plenty for counting and much lighter on the card.
 5. Click **Test connection**. You should see
-   `✓ Connected: 1280×720, about 17 frames per second` and a picture.
-6. **Camera role**: *Entrance (also count in/out)* for the door camera.
-   Click **Set entry line**, click two points across the doorway where
-   people's feet cross, then click once on the **inside** (venue) side.
-   For other cameras keep *Roaming*. To count visits to an area (e.g. the
-   buffet), click **Draw zone**, click its corners, then **Finish zone**.
-7. Click **Save**. Within a few seconds the camera shows **ONLINE**, live
-   video, and the number of frames per second.
+   `✓ Connected: 1280×720, about 17 frames per second` and the camera's picture.
+6. **Camera role** (pick one):
+   - **ENTRY** for the door guests come in by. A yellow line appears on the
+     picture: drag its two round ends across the doorway where people's
+     feet cross. **INSIDE** (green) must be on the venue side; if not,
+     click **Swap inside / outside**. Walking from OUTSIDE to INSIDE counts
+     one entry.
+   - **EXIT** for the way out (same line tool; INSIDE to OUTSIDE counts one exit).
+   - **MONITORING** for the hall, buffet or stage: recognises guests,
+     never counts entries or exits. To count visits to an area, click
+     **Draw zone**, click its corners, then **Finish zone**.
+7. Click **Save**. Add the other cameras the same way.
+8. Click **Start event** (in the yellow banner, or on **Current Event**).
+   Within a few seconds each camera shows **ONLINE** with live video, the
+   counting line and AI boxes. **Stop event** at the end of the function.
+   Only one event runs at a time; starting another stops the first (it
+   asks you to click twice).
 
-The link and its password stay on this PC (in `config\cameras.yaml`). The
+The link and its password stay on this PC (in the database). The
 dashboard only ever shows it as `USER:****@...`; when editing, leave the
 `****` to keep the saved password. Don't paste the link into chats.
 
@@ -76,10 +89,10 @@ Walk in front of the camera and check, on the Cameras page:
   number and how sure the AI is that it's a person. The number stays the
   same while you stay in view; leave and come back and you get a new one.
 - First the second line says `confirming…` (about a second: one frame is
-  never enough). Then it shows `GUEST 000001 · new guest`: your permanent,
+  never enough). Then it shows `GUEST GUEST_001 · new guest`: your permanent,
   anonymous **guest ID**, recognised from body and clothing (no face
   recognition). Walk out and back in: the track number changes, but it
-  says `GUEST 000001 · recognised`.
+  says `GUEST GUEST_001 · recognised`.
 - If it isn't sure, it says `UNCERTAIN · not counted` and the case goes to
   the review queue on the **People** page (see 7).
 - **Live activity** on the right lists, with time, camera and confidence:
@@ -113,21 +126,21 @@ To choose your own: `.\hc reset-password MyNewPassword`.
 ### 7. People folders and the review queue
 
 Open **People** in the sidebar. It works like a file manager: one folder per
-confirmed guest (`000001`, `000002`, ...), with the total at the top.
+confirmed guest (`GUEST_001`, `GUEST_002`, ...), with the total at the top.
 
-- Search by number, sort by ID, first seen or last seen, switch grid/list.
+- Search by ID (`GUEST_012`, or just `12`), sort by ID, first seen or last seen, switch grid/list.
 - Open a folder: the photos (one per camera, only that person), first and
-  last seen, cameras, status (Inside / Exited / Unknown) and entries.
+  last seen, cameras, status (Inside / Exited / Unknown), the entry/exit history and the files.
   **People** in the path at the top goes back.
-- **Merge into…** if one guest got two folders (keeps the lower number);
-  **Delete** if a folder isn't a real guest (click twice). Both update the
+- **Same person as…** if one guest got two folders (keeps the lower number);
+  **Reject: not a real guest** if a folder isn't a real guest (click twice). Both update the
   count, the database and the folders on disk.
 - **Review** lists uncertain matches (not counted). For each: **Same as
-  000012**, **Same as another ID**, **New person**, or **Not a person**.
+  GUEST_012**, **Same as another ID**, **New person**, or **Not a person**.
 
 The same folders are on disk at
-`C:\headcounter\data\events\<event name>\People\000001\` with
-`person_000001_<camera>.jpg` and `metadata.json`. Unconfirmed detections
+`C:\headcounter\data\events\<Event ID>\People\GUEST_001\` with
+`photos\GUEST_001_<camera>.jpg` and `metadata.json`. Unconfirmed detections
 never get a folder.
 
 ### Quick test with a phone video (no camera needed)
@@ -145,10 +158,14 @@ never get a folder.
    It prints each entry/exit and ends with
    `final: unique guests=… inside=… in=… out=…`.
    (A message saying `hall.mp4` was not found is fine.)
-4. See it at **http://localhost:8000/?event=phone-test** and the folders in
+4. See the counts and People at **http://localhost:8000/?event=phone-test**
+   (replays don't use the Cameras page) and the folders in
    `C:\headcounter\data\events\phone-test\People\`.
 5. Compare with your notes: unique guests = number of different people;
-   in/out = doorway crossings; one folder per person, one person per photo.
+   in = doorway entries; one folder per person, one person per photo.
+   The replay camera is an ENTRY camera, so the person walking back out is
+   logged as "crossing ignored", not as an exit. To count exits too,
+   uncomment the `entrance-exit` camera in `config\cameras.replay.yaml`.
 
 Run again with a new name (`hc replay phone-test-2`) to start from zero.
 Then `hc start` to go back to the live cameras.
@@ -182,7 +199,8 @@ Settings are in `.env` (open with Notepad; run `hc restart` after a change):
 - **Too many reviews** → install OSNet and its weights (see README >
   Models); the colour fallback is much less sure about similar outfits.
 - **Entries not counted** → on the Cameras page, **Edit** the entrance
-  camera and **Set entry line** again where people's feet cross the doorway
+  camera: check its role is **ENTRY**, drag the line ends to where people's
+  feet cross the doorway, and check INSIDE is on the venue side
   (for the video test, edit the `line` in `cameras.replay.yaml`:
   0.0 = top of the picture, 1.0 = bottom).
 - **Slow or choppy** → lower *AI frames per second* for that camera (Edit),
@@ -213,8 +231,8 @@ sudo systemctl start headcounter-processor
 journalctl -u headcounter-processor -f # watch the log
 ```
 
-Dashboard: http://localhost:8000. Add cameras on the **Cameras** page as in
-Windows steps 4 and 5. Photos: `/var/lib/headcounter/photos/`.
+Dashboard: http://localhost:8000. Create the event and add cameras on the
+website as in Windows steps 4 and 5. People folders: `/var/lib/headcounter/events/`.
 
 Forgot the dashboard password:
 
@@ -237,6 +255,15 @@ and open http://localhost:8000/?event=phone-test.
 
 ```bash
 pip install -r requirements-dev.txt && pytest
+# With a throwaway PostgreSQL database (runs the database and acceptance tests too):
+HEADCOUNTER_TEST_DATABASE_URL=postgresql://user:pw@localhost/testdb pytest
+
+# Whole website journey in a browser (Node + Playwright), against a running
+# dashboard AND processor and three camera links. It creates and STARTS a
+# test event, which stops the running one: never run it during a function.
+HC_PASSWORD=... HC_SOURCES="rtsp://u:p@cam1/...,rtsp://u:p@cam2/...,rtsp://u:p@cam3/..." \
+  node tests/frontend/journey_check.js
+
 # Browser check against a running install and a real camera (Node + Playwright):
 HC_PASSWORD=... HC_SOURCE="rtsp://user:pass@ip:554/..." node tests/frontend/cameras_check.js
 ```
@@ -245,3 +272,12 @@ The browser check adds the camera through the page, then checks live
 video, box alignment, stable track IDs, the WebSocket activity feed,
 editing, and that the camera password never reaches the browser. Then it
 removes the camera.
+
+Without cameras, test streams can be served from recorded videos with
+[MediaMTX](https://github.com/bluenviron/mediamtx) (an RTSP server) and
+ffmpeg, with a user and password set in `mediamtx.yml`, e.g.
+
+```bash
+ffmpeg -re -stream_loop -1 -i videos/entrance.mp4 -an -c:v libx264 -preset ultrafast \
+  -tune zerolatency -f rtsp rtsp://user:pass@127.0.0.1:8554/entrance
+```

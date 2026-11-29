@@ -22,7 +22,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
-from .config import CameraConfig, load_cameras, validate_camera
+from .config import CameraConfig, load_cameras, normalize_role, validate_camera
 
 MASK = "****"
 HEADER = """\
@@ -158,11 +158,171 @@ class CameraManager:
         known = {f.name for f in fields(CameraConfig)}
         cam = CameraConfig(**{k: v for k, v in data.items() if k in known})
         cam.source = (cam.source or "").strip()
-        if cam.role == "gate" and not cam.line:
+        cam.role = normalize_role(cam.role)
+        if cam.role in ("entry", "exit") and not cam.line:
             cam.line = [[0.0, 0.6], [1.0, 0.6]]
-        if cam.role != "gate":
-            cam.line = cam.line or None
+        if cam.role == "monitoring":
+            cam.line = None  # monitoring cameras never count entries or exits
         if cam.detection_fps in ("", 0):
             cam.detection_fps = None
         validate_camera(cam)
         return cam
+
+
+def validate_source(source: str) -> str:
+    """A camera link must look like rtsp://[user:password@]host[:port]/path
+    (rtsps, http and https MJPEG links work too). A local video file is
+    accepted for testing with recorded footage."""
+    s = (source or "").strip()
+    if not s:
+        raise ValueError("enter the camera's RTSP link, e.g. rtsp://user:password@192.168.1.64:554/stream1")
+    if any(ch.isspace() for ch in s):
+        raise ValueError("the camera link can't contain spaces")
+    try:
+        parts = urlsplit(s)
+        port = parts.port
+    except ValueError:
+        raise ValueError("that camera link isn't valid (check the port number)")
+    if parts.scheme.lower() in ("rtsp", "rtsps", "http", "https"):
+        if not parts.hostname:
+            raise ValueError("the camera link needs an address, e.g. rtsp://192.168.1.64:554/stream1")
+        if port is not None and not (0 < port < 65536):
+            raise ValueError("the port number must be between 1 and 65535")
+        return s
+    if parts.scheme and len(parts.scheme) > 1:  # e.g. ftp://, not a Windows drive letter
+        raise ValueError("the camera link must start with rtsp:// (or rtsps://, http://, https://)")
+    if Path(s).is_file():
+        return s  # recorded video, for testing
+    raise ValueError("the camera link must start with rtsp://, e.g. rtsp://user:password@192.168.1.64:554/stream1")
+
+
+class DbCameraManager:
+    """Cameras of one event, stored in PostgreSQL (table `cameras`). Same
+    interface as CameraManager. Every change bumps events.cameras_version so
+    the processor reloads the cameras within a couple of seconds."""
+
+    COLS = ("id", "name", "role", "source", "location", "line", "in_side", "zones", "enabled", "detection",
+            "detection_fps", "loop", "realtime")
+
+    def __init__(self, db, event_slug: str):
+        self.db = db
+        self.event_slug = event_slug
+        self._lock = threading.Lock()
+
+    def _event_id(self) -> int:
+        row = self.db.execute("SELECT id FROM events WHERE slug = %s", (self.event_slug,), fetch="one")
+        if not row:
+            raise KeyError(self.event_slug)
+        return row[0]
+
+    @staticmethod
+    def _cam(r) -> CameraConfig:
+        d = dict(zip(DbCameraManager.COLS, r))
+        d["zones"] = d["zones"] or {}
+        d["detection_fps"] = float(d["detection_fps"]) if d["detection_fps"] is not None else None
+        return CameraConfig(**d)
+
+    # -- reading ---------------------------------------------------------------
+    def load(self) -> list[CameraConfig]:
+        try:
+            eid = self._event_id()
+        except KeyError:
+            return []
+        rows = self.db.execute(
+            f"SELECT {', '.join(self.COLS)} FROM cameras WHERE event_id = %s ORDER BY position, created_at, id", (eid,), fetch="all")
+        return [self._cam(r) for r in rows]
+
+    def get(self, cam_id: str) -> CameraConfig | None:
+        return next((c for c in self.load() if c.id == cam_id), None)
+
+    def version(self) -> int:
+        row = self.db.execute("SELECT cameras_version FROM events WHERE slug = %s", (self.event_slug,), fetch="one")
+        return int(row[0]) if row else -1
+
+    public_view = staticmethod(CameraManager.public_view)
+
+    # -- writing ---------------------------------------------------------------
+    def _values(self, cam: CameraConfig) -> list:
+        import json
+
+        return [cam.name, cam.role, cam.source, cam.location, json.dumps(cam.line) if cam.line else None, cam.in_side,
+                json.dumps(cam.zones or {}), cam.enabled, cam.detection, cam.detection_fps, cam.loop, cam.realtime]
+
+    def insert(self, cam: CameraConfig) -> CameraConfig:
+        eid = self._event_id()
+        with self.db._lock:
+            with self.db.transaction():
+                with self.db._conn.cursor() as cur:
+                    cur.execute(
+                        """INSERT INTO cameras (event_id, id, name, role, source, location, line, in_side, zones, enabled,
+                                                detection, detection_fps, loop, realtime, position)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                                   (SELECT coalesce(max(position), 0) + 1 FROM cameras WHERE event_id = %s))""",
+                        [eid, cam.id, *self._values(cam), eid],
+                    )
+                    cur.execute("UPDATE events SET cameras_version = cameras_version + 1 WHERE id = %s", (eid,))
+        return cam
+
+    def add(self, data: dict) -> CameraConfig:
+        with self._lock:
+            cams = self.load()
+            data = dict(data)
+            name = " ".join(str(data.get("name") or "").split())
+            if not name:
+                raise ValueError("enter a camera name, e.g. ENTRY, EXIT, HALL or BUFFET")
+            if any((c.name or c.id).lower() == name.lower() for c in cams):
+                raise ValueError(f"this event already has a camera called '{name}'")
+            data["name"] = name
+            if MASK in (data.get("source") or ""):
+                raise ValueError("enter the full camera link including the password")
+            data["source"] = validate_source(data.get("source", ""))
+            base = slugify(name)
+            cam_id, n = base, 2
+            while any(c.id == cam_id for c in cams):
+                cam_id, n = f"{base}-{n}", n + 1
+            data["id"] = cam_id
+            return self.insert(self._build(data))
+
+    def update(self, cam_id: str, data: dict) -> CameraConfig:
+        with self._lock:
+            cams = self.load()
+            old = next((c for c in cams if c.id == cam_id), None)
+            if old is None:
+                raise KeyError(cam_id)
+            merged = asdict(old)
+            merged.update({k: v for k, v in data.items() if k != "id"})
+            if "name" in data:
+                name = " ".join(str(data.get("name") or "").split())
+                if not name:
+                    raise ValueError("enter a camera name")
+                if any(c.id != cam_id and (c.name or c.id).lower() == name.lower() for c in cams):
+                    raise ValueError(f"this event already has a camera called '{name}'")
+                merged["name"] = name
+            if "source" in data:
+                merged["source"] = validate_source(merge_source(data["source"], old.source))
+            cam = self._build(merged)
+            eid = self._event_id()
+            with self.db._lock:
+                with self.db.transaction():
+                    with self.db._conn.cursor() as cur:
+                        cur.execute(
+                            """UPDATE cameras SET name = %s, role = %s, source = %s, location = %s, line = %s, in_side = %s,
+                                   zones = %s, enabled = %s, detection = %s, detection_fps = %s, loop = %s, realtime = %s
+                               WHERE event_id = %s AND id = %s""",
+                            [*self._values(cam), eid, cam_id],
+                        )
+                        cur.execute("UPDATE events SET cameras_version = cameras_version + 1 WHERE id = %s", (eid,))
+            return cam
+
+    def remove(self, cam_id: str) -> None:
+        with self._lock:
+            eid = self._event_id()
+            with self.db._lock:
+                with self.db.transaction():
+                    with self.db._conn.cursor() as cur:
+                        cur.execute("DELETE FROM cameras WHERE event_id = %s AND id = %s RETURNING id", (eid, cam_id))
+                        if cur.fetchone() is None:
+                            raise KeyError(cam_id)
+                        cur.execute("UPDATE events SET cameras_version = cameras_version + 1 WHERE id = %s", (eid,))
+
+    _build = staticmethod(CameraManager._build)

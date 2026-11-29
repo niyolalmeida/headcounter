@@ -68,12 +68,39 @@ def redis_client():
     return _redis
 
 
+def default_event() -> str:
+    """The event shown when the page doesn't name one: the running event,
+    else the most recently created one, else EVENT_SLUG from .env."""
+    try:
+        row = db().execute(
+            "SELECT slug FROM events ORDER BY (status = 'running') DESC, created_at DESC, id DESC LIMIT 1", fetch="one")
+        if row:
+            return row[0]
+    except Exception:  # noqa: BLE001 - no database yet
+        pass
+    return settings.event_slug
+
+
+def event_info(slug: str) -> dict:
+    try:
+        row = db().execute("SELECT name, host, status FROM events WHERE slug = %s", (slug,), fetch="one")
+    except Exception:  # noqa: BLE001
+        row = None
+    return {"event_name": row[0], "event_host": row[1], "event_status": row[2]} if row else {}
+
+
 def event_id(slug: str) -> int | None:
     row = db().execute("SELECT id FROM events WHERE slug = %s", (slug,), fetch="one")
     return row[0] if row else None
 
 
 def live_snapshot(slug: str) -> dict:
+    snap = _live_snapshot(slug)
+    snap.update(event_info(slug))
+    return snap
+
+
+def _live_snapshot(slug: str) -> dict:
     if settings.redis_url:
         try:
             raw = redis_client().get(live_key(slug))
@@ -102,6 +129,8 @@ def live_snapshot(slug: str) -> dict:
         "unique_guests": row[3],
         "total_detections": detail.get("total_detections"),
         "pending_review": detail.get("pending_review", 0),
+        "unresolved_crossings": detail.get("unresolved_crossings", 0),
+        "unresolved_observations": detail.get("unresolved_crossings", 0) + detail.get("pending_review", 0),
         "updated_at": float(row[4]),
         "cameras": detail.get("cameras", {}),
         "source": "database",
@@ -144,13 +173,13 @@ def index(_: str = Depends(require_login)):
 
 @app.get("/api/live")
 def api_live(event: str = Query(default=None), _: str = Depends(require_login)):
-    return live_snapshot(event or settings.event_slug)
+    return live_snapshot(event or default_event())
 
 
 @app.get("/api/zones")
 def api_zones(event: str = Query(default=None), _: str = Depends(require_login)):
     """How many different guests were seen in each zone (e.g. buffet)."""
-    eid = event_id(event or settings.event_slug)
+    eid = event_id(event or default_event())
     if eid is None:
         return {}
     rows = db().execute(
@@ -165,7 +194,7 @@ def api_zones(event: str = Query(default=None), _: str = Depends(require_login))
 @app.get("/api/history")
 def api_history(event: str = Query(default=None), _: str = Depends(require_login)):
     """Count over time, one point per minute."""
-    eid = event_id(event or settings.event_slug)
+    eid = event_id(event or default_event())
     if eid is None:
         return []
     rows = db().execute(
@@ -204,7 +233,7 @@ async def ws_live(ws: WebSocket):
         await ws.close(code=4401)
         return
     await ws.accept()
-    slug = ws.query_params.get("event") or settings.event_slug
+    slug = ws.query_params.get("event") or default_event()
     try:
         while True:
             snap = await asyncio.to_thread(live_snapshot, slug)
@@ -217,10 +246,15 @@ async def ws_live(ws: WebSocket):
 # Cameras, Detection Logs, Analytics and Settings pages.
 from .cameras_api import build_router  # noqa: E402
 
-camera_router = build_router(settings, require_login, db, event_id, ws_authorized)
+camera_router = build_router(settings, require_login, db, event_id, ws_authorized, default_event)
 app.include_router(camera_router)
 
 # People page: one folder per confirmed guest, and the review queue.
 from .people_api import build_people_router  # noqa: E402
 
-app.include_router(build_people_router(settings, require_login, db, event_id))
+app.include_router(build_people_router(settings, require_login, db, event_id, default_event))
+
+# Events: create, list, reopen, start and stop.
+from .events_api import build_events_router  # noqa: E402
+
+app.include_router(build_events_router(settings, require_login, db))

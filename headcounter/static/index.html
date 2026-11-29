@@ -11,7 +11,9 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand"><span class="logo">◉</span><span>Headcounter</span></div>
+    <div class="side-event" id="side-event"><small>Event</small><b id="side-event-name">–</b><span id="side-event-status"></span></div>
     <nav id="nav">
+      <a href="#events" data-page="events">All events</a>
       <a href="#event" data-page="event">Current Event</a>
       <a href="#people" data-page="people">People</a>
       <a href="#cameras" data-page="cameras">Cameras</a>
@@ -24,14 +26,41 @@
   </aside>
 
   <main class="content">
+    <!-- Events: home page. Create an event, or reopen an earlier one. -->
+    <section class="page" id="page-events" hidden>
+      <header class="page-head">
+        <div><h1>Events</h1><span class="muted">Each wedding or function is an event with its own cameras, guests and People folders.</span></div>
+        <button type="button" class="btn primary big-btn" id="new-event-btn">+ CREATE NEW EVENT</button>
+      </header>
+      <form class="card event-form" id="event-form" hidden novalidate>
+        <h2 class="card-title">Create new event</h2>
+        <div class="form-grid">
+          <label>Event Name<input name="name" maxlength="120" required autocomplete="off" placeholder="Sharma Wedding"></label>
+          <label>Event Host<input name="host" maxlength="120" required autocomplete="off" placeholder="Sharma family"></label>
+        </div>
+        <p class="error" id="event-error" role="alert"></p>
+        <div class="dialog-actions">
+          <span class="spacer"></span>
+          <button type="button" class="btn" id="event-cancel">Cancel</button>
+          <button type="submit" class="btn primary" id="event-create">CREATE EVENT</button>
+        </div>
+      </form>
+      <div id="event-list" class="event-list"></div>
+    </section>
+
     <!-- Current Event: the main dashboard -->
     <section class="page" id="page-event">
       <header class="page-head">
         <div>
           <h1 id="event">Current event</h1>
+          <div class="muted" id="event-meta"></div>
           <span class="muted" id="updated">connecting…</span>
         </div>
-        <span class="event-status" id="event-status">Checking…</span>
+        <div class="toolbar">
+          <span class="event-status" id="event-status">Checking…</span>
+          <button type="button" class="btn primary" id="start-event" hidden>Start event</button>
+          <button type="button" class="btn danger" id="stop-event" hidden>Stop event</button>
+        </div>
       </header>
       <section class="stats">
         <div class="card primary"><div class="muted">Unique guests (confirmed people)</div><div class="big" id="unique">–</div><div class="muted">One per real person, however often they're seen</div></div>
@@ -39,9 +68,9 @@
         <div class="card"><div class="muted">Confirmed entries</div><div class="big" id="in">–</div></div>
         <div class="card"><div class="muted">Confirmed exits</div><div class="big" id="out">–</div></div>
         <div class="card"><div class="muted">Cameras connected</div><div class="big" id="cams-connected">–</div></div>
-        <a class="card review-card" href="#people/review"><div class="muted">Needs review (not counted)</div><div class="big" id="pending">–</div></a>
+        <a class="card review-card" href="#people/review"><div class="muted">Unresolved observations (not counted)</div><div class="big" id="unresolved">–</div><div class="muted"><span id="pending">0</span> to review · <span id="unresolved-crossings">0</span> crossings by unconfirmed people</div></a>
+        <div class="card"><div class="muted">Raw detections</div><div class="big small-big" id="detections">–</div><div class="muted">Person boxes in frames. Technical only, not a guest count.</div></div>
       </section>
-      <p class="muted tech-note">Total detections: <b id="detections">–</b>. These are raw person boxes found in camera frames, for technical monitoring only; they are not a guest count.</p>
       <div class="two">
         <div class="card"><h2 class="card-title">Live detection activity</h2><ol id="event-activity" class="activity-list light"></ol></div>
         <div class="card"><h2 class="card-title">Cameras</h2><div class="cams" id="cams"><span class="muted">No cameras yet</span></div>
@@ -54,9 +83,9 @@
       <header class="page-head">
         <nav class="crumbs" id="crumbs" aria-label="Folder"></nav>
         <div class="toolbar" id="people-tools">
-          <input type="search" id="people-search" placeholder="Find person ID, e.g. 000012" aria-label="Find person ID">
+          <input type="search" id="people-search" placeholder="Find guest, e.g. GUEST_012" aria-label="Find guest ID">
           <select id="people-sort" aria-label="Sort">
-            <option value="id:asc">Sort: Person ID</option>
+            <option value="id:asc">Sort: Guest ID</option>
             <option value="first:asc">Sort: First detected</option>
             <option value="last:desc">Sort: Last detected</option>
           </select>
@@ -84,13 +113,14 @@
           </div>
           <select id="single-select" aria-label="Camera" hidden></select>
           <label class="chk"><input type="checkbox" id="show-boxes" checked> AI boxes</label>
-          <button type="button" class="btn primary" id="add-camera">+ Add camera</button>
+          <button type="button" class="btn primary big-btn" id="add-camera">+ ADD CAMERA</button>
         </div>
       </header>
+      <div class="banner" id="cam-banner" hidden></div>
       <div class="legend muted">
         <b>Detections</b> = person boxes found in frames ·
         <b>Camera tracks</b> = one per person while they stay in one camera's view (ByteTrack, camera-local) ·
-        <b>Guests</b> = permanent person IDs (000001…) from body-appearance re-identification, given only once a person is confirmed
+        <b>Guests</b> = permanent IDs (GUEST_001…) from body-appearance re-identification (no face recognition), given only once a person is confirmed
       </div>
       <div class="cctv-body">
         <div id="cam-grid" class="cam-grid"></div>
@@ -140,7 +170,7 @@
       <div class="card"><h2 class="card-title">Current settings</h2><table class="kv" id="settings-table"></table></div>
       <div class="card help">
         <h2 class="card-title">Changing settings</h2>
-        <p>Cameras are managed on the <a href="#cameras">Cameras</a> page. Other settings live in the <code>.env</code> file in the Headcounter folder: open it with Notepad, change a value, then run <code>hc restart</code> (Windows) or <code>sudo systemctl restart headcounter-processor headcounter-dashboard</code> (Ubuntu).</p>
+        <p>Events are created and started on the <a href="#events">Events</a> page, and cameras are added on the <a href="#cameras">Cameras</a> page. Other settings live in the <code>.env</code> file in the Headcounter folder: open it with Notepad, change a value, then run <code>hc restart</code> (Windows) or <code>sudo systemctl restart headcounter-processor headcounter-dashboard</code> (Ubuntu).</p>
         <h2 class="card-title">Forgot the dashboard password?</h2>
         <p>On the Headcounter computer, open a command window in the Headcounter folder and run <code>hc reset-password</code> (Windows) or <code>sudo /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --restart</code> (Ubuntu). It prints a new password.</p>
       </div>
@@ -157,11 +187,13 @@
       <label>Location / zone<input name="location" placeholder="Gate 1"></label>
       <label class="wide">Camera link (RTSP)
         <input name="source" required autocomplete="off" spellcheck="false" placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/102">
-        <small class="muted" id="source-hint">The link stays on the Headcounter computer. When editing, leave **** to keep the saved password.</small>
+        <small class="muted" id="source-hint">The link and password stay on the Headcounter computer and are never shown again. When editing, leave **** to keep the saved password.</small>
       </label>
-      <label>Camera role
-        <select name="role"><option value="roaming">Roaming (identify and photograph)</option><option value="gate">Entrance (also count in/out)</option></select>
-      </label>
+      <fieldset class="wide role-pick"><legend>Camera role (choose one)</legend>
+        <label class="role-opt"><input type="radio" name="role" value="entry" checked><b>ENTRY</b><small>Counts people coming IN across the line</small></label>
+        <label class="role-opt"><input type="radio" name="role" value="exit"><b>EXIT</b><small>Counts people going OUT across the line</small></label>
+        <label class="role-opt"><input type="radio" name="role" value="monitoring"><b>MONITORING</b><small>Hall, buffet, stage: recognises guests, never counts entries or exits</small></label>
+      </fieldset>
       <label>AI frames per second<input name="detection_fps" type="number" min="0.2" max="30" step="any" placeholder="default"></label>
       <label class="chk"><input type="checkbox" name="enabled" checked> Camera processing on</label>
       <label class="chk"><input type="checkbox" name="detection" checked> AI person detection on</label>
@@ -172,12 +204,14 @@
     </div>
     <div class="zone-editor">
       <div class="zone-tools">
+        <button type="button" class="btn" id="draw-line">Redraw line</button>
+        <button type="button" class="btn" id="swap-side">Swap inside / outside</button>
         <button type="button" class="btn" id="draw-zone">Draw zone</button>
-        <button type="button" class="btn" id="draw-line">Set entry line</button>
         <button type="button" class="btn" id="finish-zone" hidden>Finish zone</button>
-        <span id="draw-help" class="muted">Test the connection or open an existing camera to draw zones on its picture.</span>
+        <span id="draw-help" class="muted"></span>
       </div>
-      <div class="zone-canvas"><img id="zone-img" alt=""><canvas id="zone-canvas"></canvas></div>
+      <div class="zone-canvas"><img id="zone-img" alt=""><div class="zone-empty muted" id="zone-empty">Click “Test connection” to see the camera picture here.</div><canvas id="zone-canvas"></canvas></div>
+      <p class="muted" id="line-preview"></p>
       <ul id="zone-list" class="zone-list"></ul>
     </div>
     <p id="form-error" class="error" role="alert"></p>

@@ -1,8 +1,8 @@
 """Where each event's files live on disk.
 
-    <EVENTS_ROOT>/<event>/People/000001/person_000001_<camera>.jpg
-                                       /metadata.json
-                         /People/000002/...
+    <EVENTS_ROOT>/<event>/People/GUEST_001/photos/GUEST_001_<camera>.jpg
+                                          /metadata.json
+                         /People/GUEST_002/...
                          /Review/review_<n>.jpg     (uncertain matches waiting for review)
 
 EVENTS_ROOT defaults to an "events" folder next to PHOTO_ROOT (for example
@@ -27,7 +27,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-PERSON_ID_RE = re.compile(r"^[0-9]{6,9}$")
+PERSON_ID_RE = re.compile(r"^GUEST_[0-9]{3,9}$")
 
 
 def events_root(settings) -> Path:
@@ -69,15 +69,19 @@ class EventStorage:
             raise ValueError(f"bad person id {person_id!r}")
         return self.people_dir / person_id
 
+    def photos_dir(self, person_id: str) -> Path:
+        return self.person_dir(person_id) / "photos"
+
     def photo_path(self, person_id: str, camera_id: str) -> Path:
-        return self.person_dir(person_id) / f"person_{person_id}_{safe_name(camera_id)}.jpg"
+        """People/GUEST_001/photos/GUEST_001_<camera>.jpg: one per camera."""
+        return self.photos_dir(person_id) / f"{person_id}_{safe_name(camera_id)}.jpg"
 
     def review_path(self, review_id: int) -> Path:
         return self.review_dir / f"review_{int(review_id)}.jpg"
 
     def ensure_person(self, person_id: str) -> Path:
         d = self.person_dir(person_id)
-        d.mkdir(parents=True, exist_ok=True)
+        (d / "photos").mkdir(parents=True, exist_ok=True)
         return d
 
     def write_metadata(self, person_id: str, data: dict) -> None:
@@ -95,18 +99,25 @@ class EventStorage:
         if not d.is_dir():
             return []
         out = []
-        for f in sorted(d.iterdir()):
-            if f.is_file() and not f.name.startswith("."):
-                st = f.stat()
-                out.append({"name": f.name, "size": st.st_size, "modified": st.st_mtime})
+        for folder in (d, d / "photos"):
+            if not folder.is_dir():
+                continue
+            for f in sorted(folder.iterdir()):
+                if f.is_file() and not f.name.startswith("."):
+                    st = f.stat()
+                    rel = f.name if folder == d else f"photos/{f.name}"
+                    out.append({"name": f.name, "path": rel, "size": st.st_size, "modified": st.st_mtime})
         return out
 
     def file_path(self, person_id: str, name: str) -> Path | None:
         """A file inside a person's folder, or None (no path tricks)."""
         if "/" in name or "\\" in name or name.startswith("."):
             return None
-        p = self.person_dir(person_id) / name
-        return p if p.is_file() else None
+        for folder in (self.photos_dir(person_id), self.person_dir(person_id)):
+            p = folder / name
+            if p.is_file():
+                return p
+        return None
 
     def remove_person(self, person_id: str) -> None:
         shutil.rmtree(self.person_dir(person_id), ignore_errors=True)
@@ -153,6 +164,39 @@ def migrate_legacy_photos(db, root: str | Path) -> int:
             )
         else:
             db.execute("DELETE FROM photos WHERE event_id = %s AND person_id = %s AND camera_id = %s", (event_id, pid, cam))
+    # Folders of the old 000001 layout: their photos have moved, and their
+    # metadata.json is rewritten in the new GUEST_001 folder.
+    renamed = set()
+    for (slug,) in db.execute("SELECT slug FROM events", fetch="all"):
+        people = EventStorage(root, slug).people_dir
+        if not people.is_dir():
+            continue
+        for d in people.iterdir():
+            if d.is_dir() and re.fullmatch(r"[0-9]{6}", d.name):
+                (d / "metadata.json").unlink(missing_ok=True)
+                try:
+                    d.rmdir()
+                except OSError:
+                    log.warning("old folder %s still holds files; left in place", d)
+                renamed.add(slug)
+    for slug in renamed:
+        _rewrite_metadata(db, root, slug)
     if moved:
         log.info("moved %d photos into the People folders", moved)
     return moved
+
+
+def _rewrite_metadata(db, root, slug: str) -> None:
+    from .db import person_details
+    from .pipeline import metadata_document
+
+    row = db.execute("SELECT id, name FROM events WHERE slug = %s", (slug,), fetch="one")
+    if not row:
+        return
+    store = EventStorage(root, slug)
+    for pid, info in person_details(db, row[0]).items():
+        try:
+            store.ensure_person(pid)
+            store.write_metadata(pid, metadata_document(info, slug, row[1]))
+        except (OSError, ValueError) as exc:
+            log.warning("metadata for %s not written: %s", pid, exc)

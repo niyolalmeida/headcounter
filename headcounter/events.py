@@ -38,7 +38,7 @@ EVENT_TYPES = {
     "line_crossed": "Crossed the entry line",
     "entry_confirmed": "Entry confirmed",
     "exit_confirmed": "Exit confirmed",
-    "crossing_ignored": "Repeat crossing ignored",
+    "crossing_ignored": "Crossing not counted",
     "crossing_unresolved": "Crossing not counted",
     "camera_connecting": "Connecting to camera",
     "camera_connected": "Camera connected",

@@ -51,7 +51,7 @@ class CameraConfig:
     id: str
     source: str
     name: str = ""
-    role: str = "roaming"  # "gate" or "roaming"
+    role: str = "monitoring"  # "entry", "exit" or "monitoring" (exactly one)
     line: list[list[float]] | None = None
     in_side: str = "right"
     zones: dict[str, list[list[float]]] = field(default_factory=dict)
@@ -98,9 +98,12 @@ class Settings:
     # many seconds is one entry, not two.
     crossing_debounce_seconds: float = field(default_factory=lambda: _env_float("CROSSING_DEBOUNCE_SECONDS", 20))
     crossing_confirm_frames: int = field(default_factory=lambda: _env_int("CROSSING_CONFIRM_FRAMES", 3))
+    # A guest who left one camera may be recognised on the next camera with a
+    # slightly lower similarity within this many seconds (camera-transition evidence).
+    transition_seconds: float = field(default_factory=lambda: _env_float("TRANSITION_SECONDS", 180.0))
 
     # Older photo folder. People folders go in an "events" folder next to it
-    # (or EVENTS_ROOT): <events>/<event>/People/000001/...
+    # (or EVENTS_ROOT): <events>/<event>/People/GUEST_001/...
     photo_root: str = field(default_factory=lambda: _env("PHOTO_ROOT", "data/photos"))
     photo_min_height_px: int = field(default_factory=lambda: _env_int("PHOTO_MIN_HEIGHT_PX", 160))
     photo_replace_margin: float = field(default_factory=lambda: _env_float("PHOTO_REPLACE_MARGIN", 0.05))
@@ -144,7 +147,21 @@ class Settings:
         return hashlib.sha256(raw.encode()).hexdigest()
 
 
+ROLES = ("entry", "exit", "monitoring")
+LEGACY_ROLES = {"gate": "entry", "roaming": "monitoring"}
+
+
+def normalize_role(role) -> str:
+    r = str(role or "monitoring").strip().lower()
+    return LEGACY_ROLES.get(r, r)
+
+
 def validate_camera(cam: CameraConfig) -> None:
+    cam.role = normalize_role(cam.role)
+    if cam.role not in ROLES:
+        raise ValueError(f"camera {cam.id or cam.name}: role must be ENTRY, EXIT or MONITORING")
+    if cam.in_side not in ("left", "right"):
+        raise ValueError(f"camera {cam.id}: in_side must be 'left' or 'right'")
     if not cam.id or not all(ch.isalnum() or ch in "-_" for ch in cam.id):
         raise ValueError("camera id may only contain letters, numbers, - and _")
     if not cam.source:
@@ -154,8 +171,14 @@ def validate_camera(cam: CameraConfig) -> None:
     for name, poly in (cam.zones or {}).items():
         if len(poly) < 3:
             raise ValueError(f"camera {cam.id}: zone '{name}' needs at least 3 points")
-    if cam.line is not None and len(cam.line) != 2:
-        raise ValueError(f"camera {cam.id}: line needs exactly 2 points")
+    if cam.line is not None:
+        if len(cam.line) != 2 or any(len(p) != 2 for p in cam.line):
+            raise ValueError(f"camera {cam.id}: line needs exactly 2 points")
+        if any(not (0.0 <= float(v) <= 1.0) for p in cam.line for v in p):
+            raise ValueError(f"camera {cam.id}: line points must be inside the picture")
+        (ax, ay), (bx, by) = cam.line
+        if abs(ax - bx) + abs(ay - by) < 0.02:
+            raise ValueError(f"camera {cam.id}: the line's two ends are too close together")
 
 
 def load_cameras(path: str | Path) -> list[CameraConfig]:
@@ -168,12 +191,8 @@ def load_cameras(path: str | Path) -> list[CameraConfig]:
         known = {f for f in CameraConfig.__dataclass_fields__}
         cam = CameraConfig(**{k: v for k, v in raw.items() if k in known})
         validate_camera(cam)
-        if cam.role not in ("gate", "roaming"):
-            raise ValueError(f"camera {cam.id}: role must be 'gate' or 'roaming'")
-        if cam.role == "gate" and not cam.line:
-            raise ValueError(f"camera {cam.id}: gate cameras need a 'line'")
-        if cam.in_side not in ("left", "right"):
-            raise ValueError(f"camera {cam.id}: in_side must be 'left' or 'right'")
+        if cam.role in ("entry", "exit") and not cam.line:
+            raise ValueError(f"camera {cam.id}: {cam.role} cameras need a 'line'")
         cams.append(cam)
     ids = [c.id for c in cams]
     if len(ids) != len(set(ids)):

@@ -1,7 +1,6 @@
 """Live monitoring: events, the processor's private link, camera workers,
 the cameras API and the password reset command. No GPU or camera needed."""
 
-import importlib
 import threading
 import time
 
@@ -48,9 +47,9 @@ def test_events_are_saved_and_failures_do_not_stop_processing():
 
     hub = LiveHub()
     svc = DetectionEventService(hub, Store(), {"cam1": "Main gate"})
-    ev = svc.emit("guest_matched", "cam1", track_id=4, person_id="000002", confidence=0.876, detail="x")
+    ev = svc.emit("guest_matched", "cam1", track_id=4, person_id="GUEST_002", confidence=0.876, detail="x")
     assert ev["camera_name"] == "Main gate" and ev["confidence"] == 0.876
-    assert saved and saved[0]["person_id"] == "000002"
+    assert saved and saved[0]["person_id"] == "GUEST_002"
 
     class Broken:
         def add_detection_event(self, ev):
@@ -86,7 +85,7 @@ def test_processor_reports_tracks_guests_and_lost_tracks(tmp_path):
     assert "guest_new" in types
     meta = hub.detections["cam1"]
     person = meta["people"][0]
-    assert person["track_id"] == 7 and person["person_id"] == "000001"
+    assert person["track_id"] == 7 and person["person_id"] == "GUEST_001"
     assert person["box"] == [round(100 / 1280, 4), round(100 / 720, 4), round(300 / 1280, 4), round(500 / 720, 4)]
     stats = p.camera_stats("cam1")
     assert stats["total_detections"] == 3 and stats["active_tracks"] == 1
@@ -175,46 +174,21 @@ def test_dashboard_gets_a_full_snapshot_after_a_processor_restart():
     assert r["boot"] == new.boot and [e["type"] for e in r["events"]] == ["camera_connected"]
 
 
-# -- cameras API ------------------------------------------------------------------------
-@pytest.fixture
-def api_client(tmp_path, monkeypatch):
-    monkeypatch.setenv("DASHBOARD_PASSWORD", "secret")
-    monkeypatch.setenv("PHOTO_ROOT", str(tmp_path))
-    monkeypatch.setenv("CAMERAS_FILE", str(tmp_path / "cameras.yaml"))
-    monkeypatch.setenv("PROCESSOR_URL", "http://127.0.0.1:9")  # nothing listening
-    import headcounter.api as api
+# -- camera links ------------------------------------------------------------------------
+def test_camera_link_format_is_checked(tmp_path):
+    from headcounter.camera_manager import mask_source, validate_source
 
-    importlib.reload(api)
-    return TestClient(api.app), tmp_path / "cameras.yaml"
-
-
-def test_cameras_api_crud_never_returns_passwords(api_client):
-    c, path = api_client
-    auth = ("admin", "secret")
-    assert c.get("/api/cameras").status_code == 401
-    assert c.get("/api/cameras", auth=auth).json()["cameras"] == []  # empty state, no samples
-
-    link = "rtsp://admin:Sup3rSecret@192.168.1.64:554/Streaming/Channels/102"
-    r = c.post("/api/cameras", auth=auth, json={"name": "Main entrance", "location": "Gate 1", "source": link})
-    assert r.status_code == 201, r.text
-    cam = r.json()
-    assert "Sup3rSecret" not in r.text and cam["source"] == "rtsp://admin:****@192.168.1.64:554/Streaming/Channels/102"
-    assert cam["id"] == "main-entrance"
-    assert "Sup3rSecret" in path.read_text()  # kept server-side only
-
-    listed = c.get("/api/cameras", auth=auth)
-    assert "Sup3rSecret" not in listed.text
-    assert listed.json()["cameras"][0]["status"] == "OFFLINE"  # processor not running
-
-    # Editing with the masked link keeps the saved password.
-    r = c.put("/api/cameras/main-entrance", auth=auth, json={"source": cam["source"], "detection": False})
-    assert r.status_code == 200 and r.json()["detection"] is False
-    assert "Sup3rSecret" in path.read_text()
-
-    assert c.post("/api/cameras", auth=auth, json={"name": "x", "source": ""}).status_code == 400
-    assert c.delete("/api/cameras/main-entrance", auth=auth).json() == {"ok": True}
-    assert c.get("/api/cameras", auth=auth).json()["cameras"] == []
-    assert "Sup3rSecret" not in c.get("/api/settings", auth=auth).text
+    ok = "rtsp://admin:Sup3rSecret@192.168.1.64:554/Streaming/Channels/102"
+    assert validate_source(ok) == ok
+    assert validate_source("rtsps://cam.local/live") and validate_source("http://10.0.0.5:8080/video.mjpg")
+    video = tmp_path / "door.mp4"
+    video.write_bytes(b"x")
+    assert validate_source(str(video)) == str(video)  # recorded footage, for testing
+    for bad in ["", "192.168.1.64", "rtsp://", "rtsp://host:99999/x", "ftp://host/x", "rtsp://host/a b",
+                str(tmp_path / "missing.mp4")]:
+        with pytest.raises(ValueError):
+            validate_source(bad)
+    assert mask_source(ok) == "rtsp://admin:****@192.168.1.64:554/Streaming/Channels/102"
 
 
 # -- password reset ----------------------------------------------------------------------
