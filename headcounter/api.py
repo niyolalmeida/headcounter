@@ -14,7 +14,7 @@ import secrets
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from .config import Settings, load_env_file
@@ -114,9 +114,32 @@ def healthz():
     return {"ok": True}
 
 
+# The page, its stylesheet and its script are all UTF-8. They are read as
+# bytes and sent with an explicit charset, never through the system's default
+# text encoding or file-type registry: on Windows those are cp1252 and
+# whatever the registry says for .css/.js (often text/plain), which broke the
+# page (garbled symbols, no styling, no script).
+UTF8 = "; charset=utf-8"
+NO_CACHE = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
+
+
+def static_text(name: str) -> str:
+    return (STATIC / name).read_bytes().decode("utf-8")
+
+
+def page_html() -> str:
+    """index.html with the stylesheet and script inlined, so the page works
+    even if a browser, proxy or antivirus mishandles separate files."""
+    html = static_text("index.html")
+    css, js = static_text("app.css"), static_text("app.js")
+    html = html.replace('<link rel="stylesheet" href="/static/app.css">', f"<style>\n{css}\n</style>", 1)
+    html = html.replace('<script src="/static/app.js"></script>', f"<script>\n{js}\n</script>", 1)
+    return html
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(_: str = Depends(require_login)):
-    return (STATIC / "index.html").read_text()
+    return Response(page_html().encode("utf-8"), media_type="text/html" + UTF8, headers=NO_CACHE)
 
 
 @app.get("/api/live")
@@ -171,7 +194,7 @@ def static_file(name: str, _: str = Depends(require_login)):
     allowed = {"app.js": "text/javascript", "app.css": "text/css"}
     if name not in allowed:
         raise HTTPException(status_code=404)
-    return FileResponse(STATIC / name, media_type=allowed[name], headers={"Cache-Control": "no-cache"})
+    return Response((STATIC / name).read_bytes(), media_type=allowed[name] + UTF8, headers=NO_CACHE)
 
 
 @app.websocket("/ws/live")

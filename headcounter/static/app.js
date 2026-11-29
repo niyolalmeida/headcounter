@@ -878,6 +878,7 @@ onShow.settings = async () => {
 };
 
 /* ---------------------------------------------------------------------- start */
+document.getElementById('js-warning')?.remove();
 pollLive(); connectLive(); loadZones(); setInterval(loadZones, 30000);
 onShow.event = async () => { pollLive(); loadZones(); if (!cam.configs.length) await loadCameras(); renderEventStatus(); renderEventActivity(); };
 connectCameras();  // processor status in the sidebar, live activity everywhere

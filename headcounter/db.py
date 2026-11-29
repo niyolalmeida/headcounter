@@ -74,7 +74,7 @@ class Database:
         import psycopg
 
         with psycopg.connect(self.url, autocommit=True) as conn:
-            conn.execute(SCHEMA_FILE.read_text())
+            conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
 
 
 class PostgresStore:
