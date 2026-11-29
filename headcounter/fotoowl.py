@@ -68,7 +68,7 @@ class FotoOwlExporter:
             "at": time.time(),
         }
         self.dir.mkdir(parents=True, exist_ok=True)
-        with self._lock, open(self.dir / "manifest.jsonl", "a") as fh:
+        with self._lock, open(self.dir / "manifest.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(event) + "\n")
         if self.webhook_url or self.client:
             try:

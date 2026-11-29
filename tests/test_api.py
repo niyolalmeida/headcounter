@@ -34,6 +34,18 @@ def test_dashboard_and_photos_need_login(client):
     assert client.get("/", auth=("admin", "secret")).status_code == 200
 
 
+def test_page_is_utf8_with_style_and_script_inlined(client):
+    r = client.get("/", auth=("admin", "secret"))
+    assert r.headers["content-type"] == "text/html; charset=utf-8"
+    html = r.content.decode("utf-8")
+    assert "◉" in html and "â" not in html  # no cp1252 garbling
+    assert "<style>" in html and 'href="/static/app.css"' not in html
+    assert "pollLive()" in html and 'src="/static/app.js"' not in html
+    for name, kind in (("app.css", "text/css"), ("app.js", "text/javascript")):
+        f = client.get(f"/static/{name}", auth=("admin", "secret"))
+        assert f.headers["content-type"] == kind + "; charset=utf-8" and f.headers["x-content-type-options"] == "nosniff"
+
+
 def test_person_photo_served_with_login(client):
     r = client.get(PHOTO, auth=("admin", "secret"))
     assert r.status_code == 200 and r.content.startswith(b"\xff\xd8")
