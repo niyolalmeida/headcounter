@@ -109,3 +109,24 @@ def test_people_in_same_frame_excluded_even_if_other_was_seen_long_ago():
     a = r.observe("entrance", 2, 0.0, face=face, visible={1, 2})
     b = r.observe("entrance", 1, 5.0, face=near(face, 0.2, 1), visible={1, 2})
     assert a != b
+
+
+def test_decisions_report_new_matched_and_uncertain():
+    _, r = make(face_threshold=0.5)
+    face = unit(1)
+    r.observe("entrance", 1, 0.0, face=face)
+    assert r.pop_decision("entrance", 1) == {"result": "new", "person_id": "P-0001"}
+    assert r.pop_decision("entrance", 1) is None  # only reported once
+
+    r.observe("hall", 2, 10.0, face=near(face, 0.3, 1))
+    d = r.pop_decision("hall", 2)
+    assert d["result"] == "matched" and d["person_id"] == "P-0001" and d["method"] == "face"
+
+    # Similar but below the threshold: new guest, flagged uncertain.
+    import numpy as np
+
+    other = unit(2)
+    mix = face * 0.47 + other * np.sqrt(1 - 0.47 ** 2)
+    r.observe("hall", 3, 20.0, face=mix)
+    d = r.pop_decision("hall", 3)
+    assert d["result"] == "uncertain" and d["candidate"] == "P-0001" and d["person_id"] == "P-0002"

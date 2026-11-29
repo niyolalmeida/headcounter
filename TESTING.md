@@ -22,62 +22,89 @@ Windows steps first. Ubuntu steps are at the end.
 
 ### 2. Open a command window in the folder
 
-In File Explorer, open `C:\headcounter`, click the address bar, type `cmd`
-and press Enter. All the `hc ...` commands below are typed there. (If a
-command opens a second, administrator window, read the result there.)
+In File Explorer, open `C:\headcounter`, click the address bar, type
+`powershell` and press Enter. All the `hc ...` commands below are typed
+there as `.\hc ...` (in the older black `cmd` window, just `hc ...`). If a
+command opens a second, administrator window, read the result there.
 
-### 3. Test your camera
+Already installed an earlier version? Download the new ZIP, unzip it over
+`C:\headcounter`, and double-click `setup-windows.cmd` again. It keeps your
+settings, password, guests and photos, and installs what the new version needs.
 
-```
-hc check-camera "rtsp://USER:PASSWORD@CAMERA-IP:554/..."
-```
-
-`OK: 1920x1080, about 15 frames per second` means it works, and
-`camera_check.jpg` in the folder shows what the camera sees.
-
-Tip for AMD cards like the RX 570: if the camera has a "sub-stream"
-(usually `.../102` instead of `.../101` on Hikvision, `subtype=1` on Dahua),
-use it. A smaller picture is plenty for counting and much lighter on the card.
-
-### 4. Add the camera
-
-Open `C:\headcounter\config\cameras.yaml` with Notepad. For one camera,
-replace everything with this and paste your link after `source:`:
-
-```yaml
-cameras:
-  - id: entrance
-    name: Entrance
-    source: rtsp://USER:PASSWORD@CAMERA-IP:554/...
-    role: gate
-    line: [[0.0, 0.60], [1.0, 0.60]]
-    in_side: right
-```
-
-This file holds the camera password. It stays on your PC and is never
-uploaded to GitHub. Don't paste the link into chats.
-
-The `line` is the invisible counting line, 60% of the way down the picture.
-People walking down the picture across it (towards the camera) count as
-entering, people walking up across it count as leaving.
-
-### 5. Start counting
+### 3. Start Headcounter and open the dashboard
 
 ```
-hc start
-hc logs
+.\hc start
 ```
 
-The log should show `camera entrance connected`. Walk past the camera and
-`P-0001 IN at entrance` appears. Press Ctrl+C to stop watching the log
-(the app keeps running).
+On the same PC open **http://localhost:8000**. From a phone on the same
+Wi-Fi: `http://<PC-IP>:8000` (find the IP with `ipconfig`, the
+"IPv4 Address" line). Login: `admin` and the password from step 1.
+Lost the password? See "Forgot the dashboard password" below.
 
-### 6. Open the dashboard
+### 4. Connect your first CCTV camera
 
-On the same PC: **http://localhost:8000**
-From a phone on the same Wi-Fi: `http://<PC-IP>:8000` (find the IP with
-`ipconfig`, the "IPv4 Address" line).
-Login: `admin` and the password from step 1.
+1. Click **Cameras** in the left menu. With no cameras it says
+   "No cameras connected yet". If you see cameras called *hall* or
+   *buffet*, those are old examples: click **Edit → Remove camera**
+   (click twice) on each.
+2. Click **+ Add camera**.
+3. **Camera name**: e.g. `Main entrance`. **Location / zone**: e.g. `Gate 1`.
+4. **Camera link (RTSP)**: paste your link, e.g.
+   `rtsp://USER:PASSWORD@CAMERA-IP:554/Streaming/Channels/102`.
+   For AMD cards like the RX 570 use the camera's *sub-stream* if it has
+   one (`.../102` instead of `.../101` on Hikvision, `subtype=1` on Dahua):
+   a smaller picture is plenty for counting and much lighter on the card.
+5. Click **Test connection**. You should see
+   `✓ Connected: 1280×720, about 17 frames per second` and a picture.
+6. **Camera role**: *Entrance (also count in/out)* for the door camera.
+   Click **Set entry line**, click two points across the doorway where
+   people's feet cross, then click once on the **inside** (venue) side.
+   For other cameras keep *Roaming*. To count visits to an area (e.g. the
+   buffet), click **Draw zone**, click its corners, then **Finish zone**.
+7. Click **Save**. Within a few seconds the camera shows **ONLINE**, live
+   video, and the number of frames per second.
+
+The link and its password stay on this PC (in `config\cameras.yaml`). The
+dashboard only ever shows it as `USER:****@...`; when editing, leave the
+`****` to keep the saved password. Don't paste the link into chats.
+
+### 5. Check it works
+
+Walk in front of the camera and check, on the Cameras page:
+- A box follows you labelled `PERSON #12 | 91%`: the **camera track**
+  number and how sure the AI is that it's a person. The number stays the
+  same while you stay in view; leave and come back and you get a new one.
+- After a moment a second line appears, e.g. `GUEST P-0001 · new`: your
+  permanent **guest ID** from face/outfit recognition. Walk out and back in:
+  the track number changes, but it says `GUEST P-0001 · matched`.
+- **Live activity** on the right lists, with time, camera and confidence:
+  new person detected, new guest / matched guest / uncertain match, entered
+  zone, crossed the entry line, person left the view, camera connected.
+- Under the video: **Detections** (boxes found, all frames), **Active
+  tracks** (people in view now), **Guests seen** (different guest IDs on
+  this camera), **Uncertain** (close calls counted as new guests), AI fps.
+- Unplug the camera's network cable: within a few seconds it shows
+  **OFFLINE** and "Camera disconnected". Plug it back in: it reconnects by
+  itself and logs "Camera reconnected".
+- **Grid / Single** switch views, **Full screen** fills the screen,
+  **AI boxes** hides the boxes. **Dashboard** still shows the guest count,
+  **Detection Logs** keeps every event, **Analytics** shows totals.
+
+`.\hc logs` shows what the processor is doing (Ctrl+C stops watching).
+If a camera stays OFFLINE, its error is shown under the video; use
+**Edit → Test connection** to try the link again.
+
+### 6. Forgot the dashboard password
+
+In the PowerShell window in `C:\headcounter`:
+
+```
+.\hc reset-password
+```
+
+It prints a new password (user name `admin`) and restarts Headcounter.
+To choose your own: `.\hc reset-password MyNewPassword`.
 
 ### 7. Find the photos
 
@@ -105,14 +132,16 @@ Login: `admin` and the password from step 1.
    in/out = doorway crossings; one folder per person, one person per photo.
 
 Run again with a new name (`hc replay phone-test-2`) to start from zero.
+Then `hc start` to go back to the live cameras.
 
 ### Other commands
 
 ```
 hc status      is everything running?
-hc restart     after changing settings or cameras
+hc restart     after changing settings in .env (cameras apply by themselves)
 hc stop        stop counting
 hc backup      back up the database now
+hc reset-password   forgot the dashboard password
 hc help        list all commands
 ```
 
@@ -129,9 +158,12 @@ Settings are in `.env` (open with Notepad; run `hc restart` after a change):
 - **Same person got two IDs** → lower `FACE_MATCH_THRESHOLD` (0.42 → 0.38)
   or `OUTFIT_MATCH_THRESHOLD` (0.80 → 0.75).
 - **Two people got one ID** → raise them.
-- **Entries not counted** → move the `line` in `cameras.yaml` (or
-  `cameras.replay.yaml` for the video test) so it sits where people's feet
-  cross the doorway (0.0 = top of the picture, 1.0 = bottom).
+- **Entries not counted** → on the Cameras page, **Edit** the entrance
+  camera and **Set entry line** again where people's feet cross the doorway
+  (for the video test, edit the `line` in `cameras.replay.yaml`:
+  0.0 = top of the picture, 1.0 = bottom).
+- **Slow or choppy** → lower *AI frames per second* for that camera (Edit),
+  or `DETECTION_FPS` in `.env` for all cameras.
 
 ## Testing with recorded wedding footage
 
@@ -154,13 +186,19 @@ the same count, and people seen before keep their old IDs. In the BIOS, set
 git clone https://github.com/niyolalmeida/headcounter.git && cd headcounter
 sudo bash scripts/setup_ubuntu.sh
 cd /opt/headcounter
-.venv/bin/python scripts/check_camera.py "rtsp://..."
-sudo nano config/cameras.yaml          # add the camera as in step 4
-sudo systemctl restart headcounter-processor headcounter-dashboard
+sudo systemctl start headcounter-processor
 journalctl -u headcounter-processor -f # watch the log
 ```
 
-Dashboard: http://localhost:8000. Photos: `/var/lib/headcounter/photos/`.
+Dashboard: http://localhost:8000. Add cameras on the **Cameras** page as in
+Windows steps 4 and 5. Photos: `/var/lib/headcounter/photos/`.
+
+Forgot the dashboard password:
+
+```bash
+sudo -u headcounter /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --env /opt/headcounter/.env
+sudo systemctl restart headcounter-processor headcounter-dashboard
+```
 
 Phone-video test: copy the video to `/opt/headcounter/videos/entrance.mp4`, then
 
@@ -171,3 +209,16 @@ sudo -u headcounter env EVENT_SLUG=phone-test .venv/bin/python -m headcounter.pi
 ```
 
 and open http://localhost:8000/?event=phone-test.
+
+## Automated checks (for developers)
+
+```bash
+pip install -r requirements-dev.txt && pytest
+# Browser check against a running install and a real camera (Node + Playwright):
+HC_PASSWORD=... HC_SOURCE="rtsp://user:pass@ip:554/..." node tests/frontend/cameras_check.js
+```
+
+The browser check adds the camera through the page, then checks live
+video, box alignment, stable track IDs, the WebSocket activity feed,
+editing, and that the camera password never reaches the browser. Then it
+removes the camera.

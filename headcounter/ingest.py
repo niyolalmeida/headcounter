@@ -66,6 +66,19 @@ class CameraStream:
         self.connected = False
         self.reconnects = 0
         self._index = 0
+        # Health, read by CameraHealthService.
+        self.state = "connecting"   # connecting | online | offline | finished | stopped
+        self.last_frame_at = 0.0
+        self.last_error = ""
+        self.frame_size: tuple[int, int] | None = None  # (width, height)
+        self._fps_window: list[float] = []
+
+    @property
+    def input_fps(self) -> float:
+        """Frames per second arriving from the camera (last ~2 seconds)."""
+        now = self._clock()
+        w = [t for t in self._fps_window if now - t <= 2.0]
+        return round(len(w) / 2.0, 1) if w else 0.0
 
     # -- public API ---------------------------------------------------------
     def start(self) -> "CameraStream":
@@ -75,6 +88,7 @@ class CameraStream:
 
     def stop(self) -> None:
         self._stop.set()
+        self.state = "stopped"
         if self._thread:
             self._thread.join(timeout=5)
 
@@ -87,19 +101,29 @@ class CameraStream:
     # -- internals ----------------------------------------------------------
     def _publish(self, image: np.ndarray) -> None:
         self._index += 1
+        now = self._clock()
+        self.last_frame_at = now
+        self.state = "online"
+        self.frame_size = (image.shape[1], image.shape[0])
+        self._fps_window.append(now)
+        if len(self._fps_window) > 120:
+            self._fps_window = [t for t in self._fps_window if now - t <= 2.0]
         with self._lock:
-            self._latest = Frame(self.cam.id, image, self._clock(), self._index)
+            self._latest = Frame(self.cam.id, image, now, self._index)
 
     def _run(self) -> None:
         import os
 
         if self.cam.is_file and not os.path.exists(self.cam.source):
             log.error("camera %s: video file not found: %s (skipping it)", self.cam.id, self.cam.source)
+            self.last_error = "video file not found"
+            self.state = "offline"
             self.finished.set()
             return
         backoff = 1.0
         while not self._stop.is_set():
             cap = None
+            self.state = "connecting"
             try:
                 cap = self._opener(self.cam.source)
                 if cap is None or not cap.isOpened():
@@ -110,12 +134,18 @@ class CameraStream:
                 ended = self._read_loop(cap)
                 if ended and self.cam.is_file and not self.cam.loop:
                     log.info("camera %s: replay finished", self.cam.id)
+                    self.state = "finished"
                     self.finished.set()
                     return
             except Exception as exc:  # noqa: BLE001 - keep the camera thread alive
-                log.warning("camera %s error: %s (retry in %.0fs)", self.cam.id, exc, backoff)
+                from .camera_manager import redact
+
+                self.last_error = redact(str(exc))
+                log.warning("camera %s error: %s (retry in %.0fs)", self.cam.id, self.last_error, backoff)
             finally:
                 self.connected = False
+                if self.state != "finished" and not self._stop.is_set():
+                    self.state = "offline"
                 if cap is not None:
                     try:
                         cap.release()

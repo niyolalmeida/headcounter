@@ -127,7 +127,10 @@ icacls $envFile /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" | Out-Nu
 $cfg = @{}
 Get-Content $envFile | Where-Object { $_ -match '^\s*([A-Z_]+)=(.*)$' } | ForEach-Object { $cfg[$Matches[1]] = $Matches[2].Trim() }
 $camFile = Join-Path $App "config\cameras.yaml"
-if (-not (Test-Path $camFile)) { Copy-Item (Join-Path $App "config\cameras.example.yaml") $camFile }
+# Start with no cameras: add them on the dashboard's Cameras page.
+if (-not (Test-Path $camFile)) { Set-Content -Path $camFile -Value "# Managed from the dashboard's Cameras page.`r`ncameras: []" -Encoding UTF8 }
+# Camera links include their passwords: only administrators and SYSTEM may read them.
+icacls (Join-Path $App "config") /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null
 
 # --- Database ---------------------------------------------------------------
 Step "Database"

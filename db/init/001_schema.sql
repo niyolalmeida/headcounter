@@ -99,3 +99,21 @@ CREATE TABLE IF NOT EXISTS counts (
 );
 ALTER TABLE counts ADD COLUMN IF NOT EXISTS detail JSONB;
 CREATE INDEX IF NOT EXISTS counts_event_time_idx ON counts (event_id, at DESC);
+
+-- Activity feed history (Detection Logs page): camera connections, new
+-- tracks, guest matches, zone entries. track_id is the camera-local
+-- tracker number; person_id is the guest ID, only when re-ID decided one.
+CREATE TABLE IF NOT EXISTS detection_events (
+    id          BIGSERIAL PRIMARY KEY,
+    event_id    INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    at          TIMESTAMPTZ NOT NULL,
+    camera_id   TEXT NOT NULL,
+    type        TEXT NOT NULL,
+    track_id    INTEGER,
+    person_id   TEXT,
+    confidence  REAL,
+    message     TEXT NOT NULL,
+    extra       JSONB
+);
+CREATE INDEX IF NOT EXISTS detection_events_event_time_idx ON detection_events (event_id, at DESC);
+CREATE INDEX IF NOT EXISTS detection_events_at_idx ON detection_events (at);

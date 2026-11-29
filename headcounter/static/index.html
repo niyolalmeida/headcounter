@@ -4,104 +4,166 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Headcounter</title>
-<style>
-  :root { --bg:#f6f6f4; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --accent:#0a7d55; --warn:#b54708; --line:#e4e4e0; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#141416; --card:#1f1f22; --ink:#f2f2f2; --muted:#9a9aa0; --accent:#3ecf8e; --warn:#f79009; --line:#2c2c30; } }
-  * { box-sizing: border-box; }
-  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
-  header { padding:16px 20px; display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px; }
-  h1 { margin:0; font-size:20px; } .muted { color:var(--muted); font-size:13px; }
-  main { padding:0 20px 40px; max-width:1200px; margin:0 auto; }
-  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
-  .big { font-size:48px; font-weight:700; font-variant-numeric:tabular-nums; line-height:1.1; }
-  .primary .big { color:var(--accent); font-size:64px; }
-  h2 { font-size:15px; margin:24px 0 10px; }
-  .cams { display:flex; flex-wrap:wrap; gap:8px; }
-  .pill { padding:6px 10px; border-radius:999px; border:1px solid var(--line); background:var(--card); font-size:13px; }
-  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; background:var(--muted); }
-  .on { background:var(--accent); } .off { background:var(--warn); }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; }
-  .person img { width:100%; aspect-ratio:3/4; object-fit:cover; border-radius:8px; background:var(--line); }
-  .thumbs { display:flex; gap:4px; margin-top:4px; } .thumbs img { width:32px; height:42px; object-fit:cover; border-radius:4px; cursor:pointer; }
-  .nophoto { aspect-ratio:3/4; border-radius:8px; background:var(--line); display:flex; align-items:center; justify-content:center; text-align:center; padding:8px; }
-  .pid { font-weight:600; font-size:14px; margin-top:6px; }
-</style>
+<link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<header>
-  <h1 id="event">Headcounter</h1>
-  <span class="muted" id="updated">connecting…</span>
-</header>
-<main>
-  <section class="stats">
-    <div class="card primary"><div class="muted">Unique guests (for catering)</div><div class="big" id="unique">–</div></div>
-    <div class="card"><div class="muted">Inside right now</div><div class="big" id="inside">–</div></div>
-    <div class="card"><div class="muted">Entries</div><div class="big" id="in">–</div></div>
-    <div class="card"><div class="muted">Exits</div><div class="big" id="out">–</div></div>
-  </section>
-  <h2>Cameras</h2><div class="cams" id="cams"></div>
-  <h2>Zones</h2><div class="cams" id="zones"><span class="muted">No zones yet</span></div>
-  <h2>Guests <span class="muted" id="ptotal"></span></h2>
-  <div class="grid" id="people"></div>
-</main>
-<script>
-const $ = id => document.getElementById(id);
-// Optional ?event=<slug> shows another event (e.g. a replay test).
-const EVENT = new URLSearchParams(location.search).get("event");
-const q = (path, extra = "") => {
-  const params = new URLSearchParams(extra);
-  if (EVENT) params.set("event", EVENT);
-  const s = params.toString();
-  return s ? `${path}?${s}` : path;
-};
-function render(s) {
-  $("event").textContent = s.event_name || s.event || "Headcounter";
-  $("unique").textContent = s.unique_guests; $("inside").textContent = s.inside;
-  $("in").textContent = s.total_in; $("out").textContent = s.total_out;
-  $("updated").textContent = s.updated_at ? "Updated " + new Date(s.updated_at * 1000).toLocaleTimeString() : "";
-  const cams = $("cams"); cams.innerHTML = "";
-  for (const [id, c] of Object.entries(s.cameras || {})) {
-    const el = document.createElement("span"); el.className = "pill";
-    const cls = c.connected === false ? "off" : (c.connected ? "on" : "");
-    el.innerHTML = `<span class="dot ${cls}"></span>`;
-    el.append(`${c.name} · ${c.role} · ${c.fps} fps`);
-    cams.append(el);
-  }
-}
-let ws, pollTimer;
-function poll() { fetch(q("/api/live")).then(r => r.json()).then(render).catch(() => {}); }
-function connect() {
-  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + q("/ws/live"));
-  ws.onmessage = e => render(JSON.parse(e.data));
-  ws.onopen = () => { clearInterval(pollTimer); pollTimer = null; };
-  ws.onclose = () => { if (!pollTimer) pollTimer = setInterval(poll, 2000); setTimeout(connect, 5000); };
-}
-async function loadPeople() {
-  try {
-    const d = await (await fetch(q("/api/persons", "limit=500"))).json();
-    $("ptotal").textContent = `(${d.total})`;
-    const grid = $("people"); grid.innerHTML = "";
-    for (const p of d.persons) {
-      const card = document.createElement("div"); card.className = "card person";
-      const best = [...p.photos].sort((a, b) => b.score - a.score)[0];
-      const main = document.createElement("img"); main.loading = "lazy"; main.alt = p.id;
-      if (best) { main.src = best.url; card.append(main); }
-      else { const ph = document.createElement("div"); ph.className = "nophoto muted"; ph.textContent = "No clear photo yet"; card.append(ph); }
-      const name = document.createElement("div"); name.className = "pid"; name.textContent = p.id; card.append(name);
-      const sub = document.createElement("div"); sub.className = "muted";
-      sub.textContent = `${p.photos.length} camera${p.photos.length === 1 ? "" : "s"} · since ${new Date(p.first_seen).toLocaleTimeString()}`;
-      card.append(sub);
-      const thumbs = document.createElement("div"); thumbs.className = "thumbs";
-      for (const ph of p.photos) { const t = document.createElement("img"); t.src = ph.url; t.title = ph.camera; t.onclick = () => main.src = ph.url; thumbs.append(t); }
-      card.append(thumbs); grid.append(card);
-    }
-    const z = await (await fetch(q("/api/zones"))).json();
-    const zones = $("zones");
-    if (Object.keys(z).length) { zones.innerHTML = ""; for (const [k, v] of Object.entries(z)) { const el = document.createElement("span"); el.className = "pill"; el.textContent = `${k}: ${v} guests`; zones.append(el); } }
-  } catch (e) {}
-}
-poll(); connect(); loadPeople(); setInterval(loadPeople, 30000);
-</script>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><span class="logo">◉</span><span>Headcounter</span></div>
+    <nav id="nav">
+      <a href="#dashboard" data-page="dashboard">Dashboard</a>
+      <a href="#cameras" data-page="cameras">Cameras</a>
+      <a href="#guests" data-page="guests">Guest Directory</a>
+      <a href="#logs" data-page="logs">Detection Logs</a>
+      <a href="#analytics" data-page="analytics">Analytics</a>
+      <a href="#settings" data-page="settings">Settings</a>
+    </nav>
+    <div class="side-foot"><span class="dot" id="proc-dot"></span><span id="proc-text">Camera processor: checking…</span></div>
+  </aside>
+
+  <main class="content">
+    <!-- Dashboard (unchanged numbers: from the database / Redis) -->
+    <section class="page" id="page-dashboard">
+      <header class="page-head">
+        <h1 id="event">Headcounter</h1>
+        <span class="muted" id="updated">connecting…</span>
+      </header>
+      <section class="stats">
+        <div class="card primary"><div class="muted">Unique guests (for catering)</div><div class="big" id="unique">–</div></div>
+        <div class="card"><div class="muted">Inside right now</div><div class="big" id="inside">–</div></div>
+        <div class="card"><div class="muted">Entries</div><div class="big" id="in">–</div></div>
+        <div class="card"><div class="muted">Exits</div><div class="big" id="out">–</div></div>
+      </section>
+      <h2>Cameras</h2><div class="cams" id="cams"></div>
+      <h2>Zones</h2><div class="cams" id="zones"><span class="muted">No zones yet</span></div>
+    </section>
+
+    <!-- Cameras: live CCTV monitoring -->
+    <section class="page cctv" id="page-cameras" hidden>
+      <header class="page-head">
+        <h1>Cameras</h1>
+        <div class="toolbar">
+          <div class="seg" role="group" aria-label="View">
+            <button type="button" id="view-grid" class="active">Grid</button>
+            <button type="button" id="view-single">Single</button>
+          </div>
+          <select id="single-select" aria-label="Camera" hidden></select>
+          <label class="chk"><input type="checkbox" id="show-boxes" checked> AI boxes</label>
+          <button type="button" class="btn primary" id="add-camera">+ Add camera</button>
+        </div>
+      </header>
+      <div class="legend muted">
+        <b>Detections</b> = person boxes found in frames ·
+        <b>Camera tracks</b> = one per person while they stay in one camera's view (ByteTrack, camera-local) ·
+        <b>Guests</b> = permanent guest IDs from face/outfit re-identification
+      </div>
+      <div class="cctv-body">
+        <div id="cam-grid" class="cam-grid"></div>
+        <aside class="activity">
+          <div class="activity-head">
+            <h2>Live activity</h2>
+            <select id="activity-filter" aria-label="Filter by camera"><option value="">All cameras</option></select>
+          </div>
+          <ol id="activity-list" class="activity-list"></ol>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Guest Directory (the guest list that used to be on the dashboard) -->
+    <section class="page" id="page-guests" hidden>
+      <header class="page-head">
+        <h1>Guest Directory <span class="muted" id="ptotal"></span></h1>
+        <input type="search" id="guest-search" placeholder="Find guest ID, e.g. P-0012">
+      </header>
+      <div class="grid" id="people"></div>
+    </section>
+
+    <!-- Detection Logs -->
+    <section class="page" id="page-logs" hidden>
+      <header class="page-head">
+        <h1>Detection Logs</h1>
+        <div class="toolbar">
+          <select id="log-camera" aria-label="Camera"><option value="">All cameras</option></select>
+          <select id="log-type" aria-label="Event type"><option value="">All events</option></select>
+          <button type="button" class="btn" id="log-refresh">Refresh</button>
+        </div>
+      </header>
+      <div class="card table-wrap">
+        <table class="log-table">
+          <thead><tr><th>Time</th><th>Camera</th><th>Track / Guest</th><th>Activity</th><th>Confidence</th></tr></thead>
+          <tbody id="log-body"></tbody>
+        </table>
+        <div class="table-foot"><button type="button" class="btn" id="log-more">Load older</button><span class="muted" id="log-note"></span></div>
+      </div>
+    </section>
+
+    <!-- Analytics -->
+    <section class="page" id="page-analytics" hidden>
+      <header class="page-head"><h1>Analytics</h1><button type="button" class="btn" id="an-refresh">Refresh</button></header>
+      <div class="card"><h2 class="card-title">Guests over time</h2><div id="chart" class="chart"></div></div>
+      <div class="two">
+        <div class="card"><h2 class="card-title">Per camera</h2><div class="table-wrap"><table class="log-table" id="an-cams"></table></div></div>
+        <div class="card"><h2 class="card-title">Zones (different guests seen)</h2><div id="an-zones"></div>
+          <h2 class="card-title" style="margin-top:16px">Activity by type</h2><div id="an-types"></div></div>
+      </div>
+    </section>
+
+    <!-- Settings -->
+    <section class="page" id="page-settings" hidden>
+      <header class="page-head"><h1>Settings</h1></header>
+      <div class="card"><h2 class="card-title">Current settings</h2><table class="kv" id="settings-table"></table></div>
+      <div class="card help">
+        <h2 class="card-title">Changing settings</h2>
+        <p>Cameras are managed on the <a href="#cameras">Cameras</a> page. Other settings live in the <code>.env</code> file in the Headcounter folder: open it with Notepad, change a value, then run <code>hc restart</code> (Windows) or <code>sudo systemctl restart headcounter-processor headcounter-dashboard</code> (Ubuntu).</p>
+        <h2 class="card-title">Forgot the dashboard password?</h2>
+        <p>On the Headcounter computer, open a command window in the Headcounter folder and run <code>hc reset-password</code> (Windows) or <code>sudo /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --restart</code> (Ubuntu). It prints a new password.</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Add / edit camera -->
+<dialog id="cam-dialog">
+  <form id="cam-form" method="dialog">
+    <h2 id="cam-dialog-title">Add camera</h2>
+    <div class="form-grid">
+      <label>Camera name<input name="name" required placeholder="Main entrance"></label>
+      <label>Location / zone<input name="location" placeholder="Gate 1"></label>
+      <label class="wide">Camera link (RTSP)
+        <input name="source" required autocomplete="off" spellcheck="false" placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/102">
+        <small class="muted" id="source-hint">The link stays on the Headcounter computer. When editing, leave **** to keep the saved password.</small>
+      </label>
+      <label>Camera role
+        <select name="role"><option value="roaming">Roaming (identify and photograph)</option><option value="gate">Entrance (also count in/out)</option></select>
+      </label>
+      <label>AI frames per second<input name="detection_fps" type="number" min="0.2" max="30" step="any" placeholder="default"></label>
+      <label class="chk"><input type="checkbox" name="enabled" checked> Camera processing on</label>
+      <label class="chk"><input type="checkbox" name="detection" checked> AI person detection on</label>
+    </div>
+    <div class="test-row">
+      <button type="button" class="btn" id="test-btn">Test connection</button>
+      <span id="test-result" class="muted"></span>
+    </div>
+    <div class="zone-editor">
+      <div class="zone-tools">
+        <button type="button" class="btn" id="draw-zone">Draw zone</button>
+        <button type="button" class="btn" id="draw-line">Set entry line</button>
+        <button type="button" class="btn" id="finish-zone" hidden>Finish zone</button>
+        <span id="draw-help" class="muted">Test the connection or open an existing camera to draw zones on its picture.</span>
+      </div>
+      <div class="zone-canvas"><img id="zone-img" alt=""><canvas id="zone-canvas"></canvas></div>
+      <ul id="zone-list" class="zone-list"></ul>
+    </div>
+    <p id="form-error" class="error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn danger" id="delete-camera" hidden>Remove camera</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="cancel-camera">Cancel</button>
+      <button type="submit" class="btn primary" id="save-camera">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/app.js"></script>
 </body>
 </html>

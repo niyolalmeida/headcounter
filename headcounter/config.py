@@ -54,6 +54,10 @@ class CameraConfig:
     # Files only: True replays at recorded speed (frames may be skipped if the
     # machine is slow, like live cameras). False processes every frame.
     realtime: bool = True
+    location: str = ""            # e.g. "Main gate", "Buffet hall"
+    enabled: bool = True          # False: don't connect to this camera at all
+    detection: bool = True        # False: show live video only, no AI
+    detection_fps: float | None = None  # AI frames per second (None: DETECTION_FPS)
 
     @property
     def is_file(self) -> bool:
@@ -87,6 +91,16 @@ class Settings:
     retention_days: int = field(default_factory=lambda: _env_int("RETENTION_DAYS", 21))
     checkpoint_seconds: float = field(default_factory=lambda: _env_float("CHECKPOINT_SECONDS", 5))
     sighting_interval_seconds: float = field(default_factory=lambda: _env_float("SIGHTING_INTERVAL_SECONDS", 10))
+    # How many frames per second each camera sends through the AI. Lower it on
+    # slower graphics cards or with many cameras.
+    detection_fps: float = field(default_factory=lambda: _env_float("DETECTION_FPS", 8))
+    # Live video sent to the dashboard (only while someone is watching).
+    stream_fps: float = field(default_factory=lambda: _env_float("STREAM_FPS", 10))
+    stream_max_width: int = field(default_factory=lambda: _env_int("STREAM_MAX_WIDTH", 960))
+    # Private link between the processor and the dashboard (this PC only).
+    processor_bind: str = field(default_factory=lambda: _env("PROCESSOR_BIND", "127.0.0.1"))
+    processor_port: int = field(default_factory=lambda: _env_int("PROCESSOR_PORT", 8001))
+    processor_url: str = field(default_factory=lambda: _env("PROCESSOR_URL", ""))
 
     dashboard_user: str = field(default_factory=lambda: _env("DASHBOARD_USER", "admin"))
     dashboard_password: str = field(default_factory=lambda: _env("DASHBOARD_PASSWORD", ""))
@@ -96,12 +110,47 @@ class Settings:
     fotoowl_webhook_secret: str = field(default_factory=lambda: _env("FOTOOWL_WEBHOOK_SECRET", ""))
     fotoowl_api_key: str = field(default_factory=lambda: _env("FOTOOWL_API_KEY", ""))
 
+    @property
+    def internal_url(self) -> str:
+        return self.processor_url or f"http://127.0.0.1:{self.processor_port}"
+
+    @property
+    def internal_token(self) -> str:
+        """Shared secret for the processor <-> dashboard link, derived from
+        settings both programs already read, so no extra setup is needed."""
+        import hashlib
+
+        explicit = os.environ.get("INTERNAL_TOKEN")
+        if explicit:
+            return explicit
+        raw = f"headcounter|{self.database_url}|{self.dashboard_password}"
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def validate_camera(cam: CameraConfig) -> None:
+    if not cam.id or not all(ch.isalnum() or ch in "-_" for ch in cam.id):
+        raise ValueError("camera id may only contain letters, numbers, - and _")
+    if not cam.source:
+        raise ValueError(f"camera {cam.id}: source (RTSP link or video file) is required")
+    if cam.detection_fps is not None and not (0.2 <= float(cam.detection_fps) <= 30):
+        raise ValueError(f"camera {cam.id}: detection_fps must be between 0.2 and 30")
+    for name, poly in (cam.zones or {}).items():
+        if len(poly) < 3:
+            raise ValueError(f"camera {cam.id}: zone '{name}' needs at least 3 points")
+    if cam.line is not None and len(cam.line) != 2:
+        raise ValueError(f"camera {cam.id}: line needs exactly 2 points")
+
 
 def load_cameras(path: str | Path) -> list[CameraConfig]:
-    data = yaml.safe_load(Path(path).read_text()) or {}
+    p = Path(path)
+    if not p.exists():
+        return []
+    data = yaml.safe_load(p.read_text(encoding="utf-8-sig")) or {}
     cams = []
-    for raw in data.get("cameras", []):
-        cam = CameraConfig(**raw)
+    for raw in data.get("cameras") or []:
+        known = {f for f in CameraConfig.__dataclass_fields__}
+        cam = CameraConfig(**{k: v for k, v in raw.items() if k in known})
+        validate_camera(cam)
         if cam.role not in ("gate", "roaming"):
             raise ValueError(f"camera {cam.id}: role must be 'gate' or 'roaming'")
         if cam.role == "gate" and not cam.line:
