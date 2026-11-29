@@ -122,7 +122,7 @@ class OutfitEmbedder:
             path = weights if weights and os.path.exists(weights) else ""
             if not path:
                 log.warning("OSNet weights not found (%s); using ImageNet weights - accuracy will be lower", weights)
-            self._extractor = FeatureExtractor(model_name="osnet_x1_0", model_path=path, device=device.split(":")[0] if device == "cpu" else device)
+            self._extractor = FeatureExtractor(model_name="osnet_x1_0", model_path=path, device=device)
             log.info("outfit re-ID: OSNet")
         except Exception as exc:  # noqa: BLE001
             log.warning("OSNet unavailable (%s); using colour-histogram outfit matching", exc)
