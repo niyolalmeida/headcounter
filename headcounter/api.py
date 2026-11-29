@@ -161,8 +161,8 @@ def page_html() -> str:
     even if a browser, proxy or antivirus mishandles separate files."""
     html = static_text("index.html")
     css, js = static_text("app.css"), static_text("app.js")
-    html = html.replace('<link rel="stylesheet" href="/static/app.css">', f"<style>\n{css}\n</style>", 1)
-    html = html.replace('<script src="/static/app.js"></script>', f"<script>\n{js}\n</script>", 1)
+    html = html.replace('<link rel="stylesheet" href="app.css">', f"<style>\n{css}\n</style>", 1)
+    html = html.replace('<script src="app.js"></script>', f"<script>\n{js}\n</script>", 1)
     return html
 
 
