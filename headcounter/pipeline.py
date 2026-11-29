@@ -62,6 +62,7 @@ class DryRunStore(MemoryStore):
         self.matches: list[dict] = []
         self.tracks: dict[tuple, dict] = {}
         self.photos: dict[tuple[str, str], str] = {}
+        self.photo_info: dict[tuple[str, str], dict] = {}
         self.states: dict[str, tuple] = {}
         self.last_seen: dict[str, float] = {}
         self.cameras_seen: dict[str, set] = {}
@@ -79,11 +80,16 @@ class DryRunStore(MemoryStore):
     def add_sighting(self, person_id, camera_id, zone, at):
         self.cameras_seen.setdefault(person_id, set()).add(camera_id)
 
-    def add_crossing(self, camera_id, person_id, direction, at, status="confirmed", track_ref=None):
-        self.crossings.append({"camera": camera_id, "person": person_id, "direction": direction, "at": at, "status": status})
+    def add_crossing(self, camera_id, person_id, direction, at, status="confirmed", track_ref=None, dedupe_key=None):
+        if dedupe_key is not None and any(c.get("key") == dedupe_key for c in self.crossings):
+            return False  # the same crossing again: the ledger already has it
+        self.crossings.append({"camera": camera_id, "person": person_id, "direction": direction, "at": at, "status": status,
+                               "key": dedupe_key})
+        return True
 
-    def upsert_photo(self, person_id, camera_id, path, *a):
+    def upsert_photo(self, person_id, camera_id, path, score=None, width=None, height=None):
         self.photos[(person_id, camera_id)] = path
+        self.photo_info[(person_id, camera_id)] = {"score": score, "width": width, "height": height, "updated_at": time.time()}
 
     def update_person_state(self, person_id, status, entries, exits):
         self.states[person_id] = (status, entries, exits)
@@ -104,6 +110,9 @@ class DryRunStore(MemoryStore):
     def pending_reviews(self):
         return sum(1 for m in self.matches if m["status"] == "pending")
 
+    def unresolved_crossings(self):
+        return sum(1 for c in self.crossings if c["status"] == "unresolved")
+
     def photo_scores(self):
         return []
 
@@ -121,11 +130,14 @@ class DryRunStore(MemoryStore):
             status, entries, exits = self.states.get(pid, ("unknown", 0, 0))
             first = self.persons[pid]["first_seen"]
             out[pid] = {
-                "person_id": pid, "number": int(pid), "first_seen": first,
+                "person_id": pid, "number": int(pid.split("_")[-1]), "first_seen": first,
                 "last_seen": self.last_seen.get(pid, first), "first_camera": self.persons[pid]["camera"],
                 "status": status, "entries": entries, "exits": exits,
-                "photos": [{"camera": c, "path": p} for (q, c), p in self.photos.items() if q == pid],
+                "photos": [{"camera": c, "path": p, **self.photo_info.get((q, c), {})}
+                           for (q, c), p in self.photos.items() if q == pid],
                 "cameras": sorted(self.cameras_seen.get(pid, set()) | {self.persons[pid]["camera"]}),
+                "attendance": [{"camera": c["camera"], "direction": c["direction"], "at": c["at"]}
+                               for c in self.crossings if c["person"] == pid and c["status"] == "confirmed"],
             }
         return out
 
@@ -204,6 +216,7 @@ class Processor:
             min_track_frames=settings.min_track_frames,
             min_track_seconds=settings.min_track_seconds,
             min_samples=settings.min_track_samples,
+            transition_seconds=settings.transition_seconds,
         )
         log.info("unique-person matching: %s, same guest >= %.2f, new guest < %.2f, in between = review",
                  kind, self.resolver.match_threshold, self.resolver.new_threshold)
@@ -223,20 +236,22 @@ class Processor:
         self._meta_written: dict[str, float] = {}
         self._sync_id = store.max_embedding_id() if hasattr(store, "max_embedding_id") else 0
         self._pending_reviews = store.pending_reviews() if hasattr(store, "pending_reviews") else 0
+        self._unresolved = store.unresolved_crossings() if hasattr(store, "unresolved_crossings") else 0
         self._queued: list = []  # recent review items: (id, camera, candidate, vector, time)
+        self._crossing_keys: set[str] = set()
         for c in cameras:
             self.add_camera(c)
 
     # -- camera list (changes while running, from the dashboard) -------------------
     def _make_counter(self, c: CameraConfig) -> LineCounter | None:
-        if c.role != "gate" or not c.line:
-            return None
+        if c.role not in ("entry", "exit") or not c.line:
+            return None  # monitoring cameras never count entries or exits
         return LineCounter(tuple(c.line[0]), tuple(c.line[1]), c.in_side, confirm_frames=self.s.crossing_confirm_frames)
 
     def add_camera(self, c: CameraConfig) -> None:
         self.cams[c.id] = _CamState(c, self._make_counter(c))
         self.camera_names[c.id] = c.name or c.id
-        self.store.upsert_camera(c.id, c.name, c.role)
+        self.store.upsert_camera(c.id, c.name, c.role, c.source)
 
     def update_camera(self, c: CameraConfig) -> None:
         st = self.cams.get(c.id)
@@ -248,7 +263,6 @@ class Processor:
         self.camera_names[c.id] = c.name or c.id
         if (old.role, old.line, old.in_side) != (c.role, c.line, c.in_side):
             st.counter = self._make_counter(c)  # entries already counted are kept per person
-        self.store.upsert_camera(c.id, c.name, c.role)
 
     def remove_camera(self, camera_id: str) -> None:
         self.cams.pop(camera_id, None)
@@ -273,6 +287,9 @@ class Processor:
             "total_out": self.book.exits,
             "total_detections": sum(st.total_detections for st in self.cams.values()),
             "pending_review": self._pending_reviews,
+            "unresolved_crossings": self._unresolved,
+            # Seen but not counted: crossings by unconfirmed people + uncertain matches.
+            "unresolved_observations": self._unresolved + self._pending_reviews,
             "cameras": {
                 cid: {
                     "name": st.cam.name or cid,
@@ -354,6 +371,13 @@ class Processor:
             foot = (((d.box[0] + d.box[2]) / 2) / w, d.box[3] / h)
             if st.counter is not None:
                 direction = st.counter.update(d.track_id, foot, now)
+                wanted = "in" if st.cam.role == "entry" else "out"
+                if direction and direction != wanted:
+                    # An ENTRY camera only records entries, an EXIT camera only exits.
+                    self.events.emit("crossing_ignored", camera_id, track_id=d.track_id, person_id=pid, confidence=d.confidence,
+                                     detail=f"{'inside to outside' if direction == 'out' else 'outside to inside'} on an "
+                                            f"{st.cam.role.upper()} camera: not counted", at=now)
+                    direction = None
                 if direction:
                     if pid:
                         self._person_crossing(camera_id, d.track_id, pid, direction, now, td, d.confidence)
@@ -387,7 +411,7 @@ class Processor:
                 continue
             st.guests_seen.add(pid)
             self._last_seen[pid] = now
-            if st.cam.role == "roaming" and self.book.seen_inside(pid, now):
+            if st.cam.role == "monitoring" and self.book.seen_inside(pid, now):
                 self._save_state(pid)
             skey = (pid, camera_id, zone)
             if now - self._last_sighting.get(skey, 0) >= self.s.sighting_interval_seconds:
@@ -418,8 +442,13 @@ class Processor:
         self._dirty.add(pid)
 
     def _person_crossing(self, camera_id: str, track_id: int, pid: str, direction: str, at: float, td: _TrackData, conf) -> None:
+        key = f"{self.session}:{camera_id}:{track_id}:{direction}:{int(round(at * 1000))}"
+        if key in self._crossing_keys:
+            return  # this exact crossing was already recorded
+        self._crossing_keys.add(key)
         result = self.book.crossing(pid, direction, at)
-        self.store.add_crossing(camera_id, pid, direction, at, result, td.db_ref)
+        if self.store.add_crossing(camera_id, pid, direction, at, result, td.db_ref, dedupe_key=key) is False:
+            return
         word = "Entry" if direction == "in" else "Exit"
         if result == "confirmed":
             self._save_state(pid)
@@ -453,7 +482,9 @@ class Processor:
                              detail=f"{pid} (track #{d.track_id})", extra=dec, at=now)
         else:
             st.guests_matched.add(pid)
-            how = "same spot a moment later" if dec.get("method") == "continuity" else f"appearance similarity {dec.get('similarity')}"
+            how = {"continuity": "same spot a moment later",
+                   "appearance+transition": f"appearance similarity {dec.get('similarity')}, just left another camera"}.get(
+                dec.get("method"), f"appearance similarity {dec.get('similarity')}")
             self.events.emit("guest_matched", camera_id, track_id=d.track_id, person_id=pid, confidence=dec.get("similarity"),
                              detail=f"track #{d.track_id} is {pid} ({how})", extra=dec, at=now)
         self._dirty.add(pid)
@@ -514,7 +545,10 @@ class Processor:
             else:
                 continue  # a brief flicker: nothing to record
             for direction, at, conf in td.pending_crossings:
-                self.store.add_crossing(tr.camera_id, None, direction, at, "unresolved", ref)
+                added = self.store.add_crossing(tr.camera_id, None, direction, at, "unresolved", ref,
+                                                dedupe_key=f"{self.session}:{tr.camera_id}:{tr.track_id}:{direction}:{int(round(at * 1000))}")
+                if added is not False:
+                    self._unresolved += 1
                 self.events.emit("crossing_unresolved", tr.camera_id, track_id=tr.track_id, confidence=conf,
                                  detail=f"{'in' if direction == 'in' else 'out'} by track #{tr.track_id}, person not confirmed; not counted",
                                  at=now)
@@ -573,6 +607,8 @@ class Processor:
             self.photos.load_scores(self.store.photo_scores())
         if hasattr(self.store, "pending_reviews"):
             self._pending_reviews = self.store.pending_reviews()
+        if hasattr(self.store, "unresolved_crossings"):
+            self._unresolved = self.store.unresolved_crossings()
 
     def write_metadata(self, now: float) -> None:
         due = set(self._dirty)
@@ -605,7 +641,8 @@ class Processor:
         self.store.save_counts(
             snap["inside"], snap["total_in"], snap["total_out"], snap["unique_guests"],
             {"cameras": snap["cameras"], "event_name": snap["event_name"],
-             "total_detections": snap["total_detections"], "pending_review": snap["pending_review"]},
+             "total_detections": snap["total_detections"], "pending_review": snap["pending_review"],
+             "unresolved_crossings": snap["unresolved_crossings"]},
         )
         if self.publisher:
             self.publisher.publish(snap)
@@ -623,10 +660,11 @@ def metadata_document(info: dict, event_slug: str, event_name: str) -> dict:
     from datetime import datetime, timezone
 
     def iso(t):
-        return datetime.fromtimestamp(float(t), tz=timezone.utc).isoformat() if t else None
+        return datetime.fromtimestamp(float(t), tz=timezone.utc).isoformat() if t is not None else None
 
     return {
         "person_id": info["person_id"],
+        "event_id": event_slug,
         "event": event_slug,
         "event_name": event_name,
         "first_detected": iso(info["first_seen"]),
@@ -635,7 +673,14 @@ def metadata_document(info: dict, event_slug: str, event_name: str) -> dict:
         "status": info["status"],
         "confirmed_entries": info["entries"],
         "confirmed_exits": info["exits"],
-        "photos": [{"camera": p["camera"], "file": Path(p["path"]).name} for p in info["photos"]],
+        "attendance": [{"direction": "entry" if a["direction"] == "in" else "exit", "camera": a["camera"], "at": iso(a["at"])}
+                       for a in info.get("attendance", [])],
+        "photos": [
+            {"camera": p["camera"], "file": "photos/" + Path(p["path"]).name, "saved": iso(p.get("updated_at")),
+             "quality": None if p.get("score") is None else round(float(p["score"]), 3),
+             "width": p.get("width"), "height": p.get("height")}
+            for p in info["photos"]
+        ],
         "note": "Anonymous event guest. No name, contact details or face data are stored.",
     }
 
@@ -758,53 +803,121 @@ def encode_jpeg(image: np.ndarray, max_width: int, quality: int = 75) -> bytes:
     return buf.tobytes() if ok else b""
 
 
-def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = None) -> Processor:
-    from .camera_manager import CameraManager
+class _EventSession:
+    """The cameras and processor of the event being tracked right now."""
+
+    def __init__(self, settings: Settings, manager, store, tracker, outfit, hub: LiveHub, publisher, exporter, storage=None):
+        from .ingest import CameraStream
+
+        self.settings, self.manager = settings, manager
+        self.version = self._version()
+        try:
+            cameras = manager.load()
+        except Exception as exc:  # noqa: BLE001 - a typo in a file shouldn't stop the app
+            log.error("could not read the cameras: %s", exc)
+            cameras = []
+        # Replay mode: every camera is a video file, so stop when they all end.
+        self.replay = bool(cameras) and all(c.is_file for c in cameras)
+        self.proc = Processor(settings, cameras, store, tracker, outfit, publisher, exporter, hub=hub, storage=storage)
+        self.health = CameraHealthService(self.proc)
+        self.workers = CameraWorkers(CameraStream)
+        self.workers.apply(cameras)
+        self.last_analysed: dict[str, float] = {}
+        self.last_video: dict[str, float] = {}
+        if not cameras:
+            log.info("event %s has no cameras yet: add them on the website (Cameras > Add camera)", settings.event_slug)
+        log.info("processing %d cameras for event %s", len(cameras), settings.event_slug)
+
+    def _version(self):
+        return self.manager.version() if hasattr(self.manager, "version") else self.manager.mtime()
+
+    def reload_cameras(self) -> None:
+        """Pick up cameras added, edited or removed on the website."""
+        v = self._version()
+        if v == self.version:
+            return
+        self.version = v
+        try:
+            cams = self.manager.load()
+        except Exception as exc:  # noqa: BLE001
+            log.error("camera settings not applied: %s", exc)
+            return
+        added, changed, removed = self.workers.apply(cams)
+        for c in added:
+            self.proc.add_camera(c)
+        for c in changed:
+            self.proc.update_camera(c)
+        for cid in removed:
+            self.proc.remove_camera(cid)
+        if added or changed or removed:
+            log.info("cameras updated: +%d ~%d -%d", len(added), len(changed), len(removed))
+
+    def close(self) -> None:
+        self.proc.maybe_checkpoint(time.time(), self.workers.streams, force=True)
+        self.workers.stop_all()
+        for cid in list(self.proc.cams):
+            self.proc.remove_camera(cid)
+        snap = self.proc.snapshot()
+        log.info("event %s final: unique guests=%d inside=%d in=%d out=%d", self.settings.event_slug,
+                 snap["unique_guests"], snap["inside"], snap["total_in"], snap["total_out"])
+
+
+def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = None,
+        cameras_file: str | None = None) -> Processor | None:
+    """Camera processor main loop.
+
+    Normally it follows the event that is running on the website (cameras
+    stored in the database) and switches when another event is started. With
+    --cameras FILE or --dry-run it processes the cameras in that YAML file as
+    event EVENT_SLUG (used for replaying recorded videos).
+    """
+    import dataclasses
+
+    from .camera_manager import CameraManager, DbCameraManager
     from .fotoowl import FotoOwlExporter
-    from .ingest import CameraStream
     from .live import LivePublisher
     from .models import OutfitEmbedder, make_tracker
 
-    manager = CameraManager(settings.cameras_file)
-    try:
-        cameras = manager.load()
-    except Exception as exc:  # noqa: BLE001 - a typo in the file shouldn't stop the app
-        log.error("could not read %s: %s", settings.cameras_file, exc)
-        cameras = []
-    config_mtime = manager.mtime()
-    # Replay mode: every camera is a video file, so stop when they all end.
-    replay = bool(cameras) and all(c.is_file for c in cameras)
-
-    if dry_run:
-        store = DryRunStore()
-    else:
-        from .db import Database, PostgresStore
+    file_mode = dry_run or cameras_file is not None
+    db = None
+    if not dry_run:
+        from .db import Database
 
         db = Database(settings.database_url)
         db.apply_schema()
-        store = PostgresStore(db, settings.event_slug, settings.event_name)
         from .storage import migrate_legacy_photos
 
         try:
             migrate_legacy_photos(db, events_root(settings))
         except Exception as exc:  # noqa: BLE001
             log.warning("could not move old photos into the People folders: %s", exc)
+        if not file_mode:
+            from .event_registry import import_yaml_cameras
+
+            import_yaml_cameras(db, settings.cameras_file, settings.event_slug, settings.event_name)
 
     tracker = make_tracker(settings.yolo_model, settings.device, settings.yolo_confidence)
     outfit = OutfitEmbedder(settings.device, settings.osnet_weights)
-    store.embedding_model = outfit.kind
-    publisher = None if dry_run else LivePublisher(settings.redis_url, settings.event_slug)
-    exporter = FotoOwlExporter(settings.fotoowl_export_dir, settings.event_slug, settings.fotoowl_webhook_url, settings.fotoowl_webhook_secret, settings.fotoowl_api_key)
-
     hub = LiveHub()
-    proc = Processor(settings, cameras, store, tracker, outfit, publisher, exporter, hub=hub)
-    health = CameraHealthService(proc)
-    workers = CameraWorkers(CameraStream)
-    workers.apply(cameras)
-
     from .live_server import start_live_server
 
     start_live_server(hub, settings)
+
+    def open_session(slug: str, name: str) -> _EventSession:
+        s = dataclasses.replace(settings, event_slug=slug, event_name=name)
+        if dry_run:
+            store = DryRunStore()
+        else:
+            from .db import PostgresStore
+
+            store = PostgresStore(db, slug, name)
+            s = dataclasses.replace(s, event_name=store.event_name)
+        store.embedding_model = outfit.kind
+        manager = CameraManager(cameras_file or settings.cameras_file) if file_mode else DbCameraManager(db, slug)
+        publisher = None if dry_run else LivePublisher(settings.redis_url, slug)
+        exporter = FotoOwlExporter(settings.fotoowl_export_dir, slug, settings.fotoowl_webhook_url,
+                                   settings.fotoowl_webhook_secret, settings.fotoowl_api_key)
+        return _EventSession(s, manager, store, tracker, outfit, hub, publisher, exporter)
 
     stopping = False
 
@@ -815,36 +928,43 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
 
+    session: _EventSession | None = None
+    if file_mode:
+        session = open_session(settings.event_slug, settings.event_name)
     started = time.time()
-    last_analysed: dict[str, float] = {}
-    last_video: dict[str, float] = {}
     last_health = last_config_check = 0.0
-    if not cameras:
-        log.info("no cameras yet: add one on the dashboard (Cameras > Add camera)")
-    log.info("processing %d cameras for event %s", len(cameras), settings.event_slug)
+    last_proc = None
     try:
         while not stopping:
             now = time.time()
-            # Pick up cameras added/edited/removed on the dashboard.
             if now - last_config_check >= 2.0:
                 last_config_check = now
-                mtime = manager.mtime()
-                if mtime != config_mtime:
-                    config_mtime = mtime
+                if not file_mode:
+                    from .event_registry import running_event
+
                     try:
-                        new_cams = manager.load()
+                        slug = running_event(db)
                     except Exception as exc:  # noqa: BLE001
-                        log.error("camera settings not applied, file has an error: %s", exc)
-                    else:
-                        added, changed, removed = workers.apply(new_cams)
-                        for c in added:
-                            proc.add_camera(c)
-                        for c in changed:
-                            proc.update_camera(c)
-                        for cid in removed:
-                            proc.remove_camera(cid)
-                        if added or changed or removed:
-                            log.info("cameras updated: +%d ~%d -%d", len(added), len(changed), len(removed))
+                        log.warning("could not check the running event: %s", exc)
+                        slug = session.settings.event_slug if session else None
+                    if session and session.settings.event_slug != slug:
+                        log.info("event %s stopped on the website", session.settings.event_slug)
+                        session.close()
+                        session = None
+                        hub.set_summary({"event": None})
+                    if session is None and slug:
+                        log.info("event %s started on the website", slug)
+                        session = open_session(slug, slug)
+                        last_proc = session.proc
+                if session:
+                    session.reload_cameras()
+            if session is None:
+                time.sleep(0.2)  # no event running: cameras are disconnected
+                if max_seconds and now - started > max_seconds:
+                    break
+                continue
+            last_proc = session.proc
+            proc, workers = session.proc, session.workers
 
             # Collect frames that are due for analysis (per-camera detection FPS).
             batch = []
@@ -853,18 +973,18 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
                 cam = workers.configs[cid]
                 offline_replay = cam.is_file and not cam.realtime
                 fps = cam.detection_fps or settings.detection_fps
-                if not offline_replay and now - last_analysed.get(cid, 0) < 1.0 / fps:
+                if not offline_replay and now - session.last_analysed.get(cid, 0) < 1.0 / fps:
                     continue
                 f = stream.latest()
                 if f is None:
                     continue
                 got_frame = True
-                last_analysed[cid] = now
+                session.last_analysed[cid] = now
                 if cam.detection:
                     batch.append(f)
                 else:
                     proc.preview(cid, f.image, f.timestamp)
-                    _maybe_video(hub, cid, f.image, now, last_video, settings)
+                    _maybe_video(hub, cid, f.image, now, session.last_video, settings)
             if batch:
                 results = tracker.detect_batch([f.camera_id for f in batch], [f.image for f in batch])
                 for f, dets in zip(batch, results):
@@ -875,23 +995,21 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
                     if hub.wants_video(f.camera_id):
                         hub.publish_jpeg(f.camera_id, encode_jpeg(f.image, settings.stream_max_width))
             if not got_frame:
-                if replay and workers.streams and all(s.finished.is_set() for s in workers.streams.values()):
+                if session.replay and workers.streams and all(s.finished.is_set() for s in workers.streams.values()):
                     log.info("all video files finished")
                     break
                 time.sleep(0.005)
 
             if now - last_health >= 1.0:
                 last_health = now
-                health.check(workers.configs, workers.streams)
+                session.health.check(workers.configs, workers.streams)
             proc.maybe_checkpoint(now, workers.streams)
             if max_seconds and now - started > max_seconds:
                 break
     finally:
-        proc.maybe_checkpoint(time.time(), workers.streams, force=True)
-        workers.stop_all()
-        snap = proc.snapshot()
-        log.info("final: unique guests=%d inside=%d in=%d out=%d", snap["unique_guests"], snap["inside"], snap["total_in"], snap["total_out"])
-    return proc
+        if session:
+            session.close()
+    return last_proc
 
 
 def _maybe_video(hub: LiveHub, cid: str, image, now: float, last_video: dict, settings: Settings) -> None:
@@ -902,16 +1020,15 @@ def _maybe_video(hub: LiveHub, cid: str, image, now: float, last_video: dict, se
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Headcounter camera processor")
-    ap.add_argument("--cameras", help="cameras YAML (default: $CAMERAS_FILE)")
+    ap.add_argument("--cameras", help="replay the cameras in this YAML file as event EVENT_SLUG, instead of "
+                                      "following the event started on the website")
     ap.add_argument("--dry-run", action="store_true", help="run without PostgreSQL/Redis (nothing is saved except photos)")
     ap.add_argument("--max-seconds", type=float, default=None)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     load_env_file()
     settings = Settings()
-    if args.cameras:
-        settings.cameras_file = args.cameras
-    run(settings, dry_run=args.dry_run, max_seconds=args.max_seconds)
+    run(settings, dry_run=args.dry_run, max_seconds=args.max_seconds, cameras_file=args.cameras)
 
 
 if __name__ == "__main__":

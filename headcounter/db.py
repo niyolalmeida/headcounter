@@ -82,21 +82,24 @@ class PostgresStore:
 
     def __init__(self, db: Database, event_slug: str, event_name: str):
         self.db = db
+        # An event made on the website keeps its own name and host.
         row = db.execute(
             """INSERT INTO events (slug, name) VALUES (%s, %s)
-               ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name
-               RETURNING id""",
+               ON CONFLICT (slug) DO UPDATE SET slug = events.slug
+               RETURNING id, name, host""",
             (event_slug, event_name),
             fetch="one",
         )
-        self.event_id = row[0]
+        self.event_id, self.event_name, self.event_host = row
 
     # -- cameras ---------------------------------------------------------------
-    def upsert_camera(self, cam_id: str, name: str, role: str) -> None:
+    def upsert_camera(self, cam_id: str, name: str, role: str, source: str = "") -> None:
+        """Make sure the camera has a row (replay runs from a YAML file). A
+        camera set up on the website already has one and keeps its settings."""
         self.db.execute(
-            """INSERT INTO cameras (event_id, id, name, role) VALUES (%s, %s, %s, %s)
-               ON CONFLICT (event_id, id) DO UPDATE SET name = EXCLUDED.name, role = EXCLUDED.role""",
-            (self.event_id, cam_id, name, role),
+            """INSERT INTO cameras (event_id, id, name, role, source) VALUES (%s, %s, %s, %s, %s)
+               ON CONFLICT (event_id, id) DO NOTHING""",
+            (self.event_id, cam_id, name, role, source),
         )
 
     # -- IdentityStore ---------------------------------------------------------
@@ -202,6 +205,12 @@ class PostgresStore:
         )
         return int(row[0])
 
+    def unresolved_crossings(self) -> int:
+        row = self.db.execute(
+            "SELECT count(*) FROM crossings WHERE event_id = %s AND status = 'unresolved'", (self.event_id,), fetch="one"
+        )
+        return int(row[0])
+
     def person_details(self, person_ids) -> dict[str, dict]:
         return person_details(self.db, self.event_id, list(person_ids))
 
@@ -227,11 +236,17 @@ class PostgresStore:
         )
 
     def add_crossing(self, camera_id: str, person_id: str | None, direction: str, at: float,
-                     status: str = "confirmed", track_ref: int | None = None) -> None:
-        self.db.execute(
-            "INSERT INTO crossings (event_id, camera_id, person_id, direction, at, status, track_ref) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (self.event_id, camera_id, person_id, direction, ts(at), status, track_ref),
+                     status: str = "confirmed", track_ref: int | None = None, dedupe_key: str | None = None) -> bool:
+        """Add one row to the attendance ledger. Returns False if this exact
+        crossing (same dedupe_key) is already there."""
+        row = self.db.execute(
+            """INSERT INTO crossings (event_id, camera_id, person_id, direction, at, status, track_ref, dedupe_key)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (event_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING RETURNING id""",
+            (self.event_id, camera_id, person_id, direction, ts(at), status, track_ref, dedupe_key),
+            fetch="one",
         )
+        return row is not None
 
     def upsert_photo(self, person_id: str, camera_id: str, path: str, score: float, width: int, height: int) -> None:
         self.db.execute(
@@ -292,8 +307,11 @@ def create_person(db: Database, event_id: int, camera_id: str, seen_at: float) -
         with db.transaction():
             with db._conn.cursor() as cur:
                 cur.execute(
-                    "UPDATE events SET next_person_seq = next_person_seq + 1 WHERE id = %s RETURNING next_person_seq",
-                    (event_id,),
+                    # Never below a number already used (e.g. data restored from a backup).
+                    """UPDATE events SET next_person_seq = GREATEST(next_person_seq,
+                           (SELECT coalesce(max(seq), 0) FROM persons WHERE event_id = %s)) + 1
+                       WHERE id = %s RETURNING next_person_seq""",
+                    (event_id, event_id),
                 )
                 seq = cur.fetchone()[0]
                 pid = format_person_id(seq)
@@ -346,7 +364,11 @@ def person_details(db: Database, event_id: int, person_ids: list[str] | None = N
                    COALESCE((SELECT array_agg(DISTINCT c) FROM (
                        SELECT camera_id AS c FROM sightings s WHERE s.event_id = p.event_id AND s.person_id = p.id
                        UNION SELECT camera_id FROM camera_tracks t WHERE t.event_id = p.event_id AND t.person_id = p.id
-                       UNION SELECT p.first_camera) x), ARRAY[]::text[])
+                       UNION SELECT p.first_camera) x), ARRAY[]::text[]),
+                   COALESCE((SELECT json_agg(json_build_object('camera', c.camera_id, 'direction', c.direction,
+                                                             'at', extract(epoch from c.at)) ORDER BY c.at)
+                             FROM crossings c WHERE c.event_id = p.event_id AND c.person_id = p.id
+                               AND c.status = 'confirmed'), '[]')
             FROM persons p WHERE {where}""",
         params,
         fetch="all",
@@ -356,6 +378,6 @@ def person_details(db: Database, event_id: int, person_ids: list[str] | None = N
         out[r[0]] = {
             "person_id": r[0], "number": r[1], "first_seen": float(r[2]), "last_seen": float(r[3]),
             "first_camera": r[4], "status": r[5], "entries": r[6], "exits": r[7],
-            "photos": r[8], "cameras": sorted(r[9] or []),
+            "photos": r[8], "cameras": sorted(r[9] or []), "attendance": r[10],
         }
     return out

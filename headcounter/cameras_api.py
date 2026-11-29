@@ -24,7 +24,7 @@ import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response, StreamingResponse
 
-from .camera_manager import CameraManager, redact
+from .camera_manager import CameraManager, DbCameraManager, redact, validate_source
 from .config import Settings
 from .storage import events_root
 
@@ -81,8 +81,12 @@ class ProcessorLink:
         for cid in data.get("removed") or []:
             self.cameras.pop(cid, None)
             self.detections.pop(cid, None)
-        if data.get("events"):
-            self.events = (self.events + data["events"])[-300:]
+        # An answer delivered twice (a retried request) must not repeat activity:
+        # each event carries the processor's version number, so skip known ones.
+        seen = self.events[-1].get("v", 0) if self.events else 0
+        fresh = [e for e in data.get("events") or [] if e.get("v", 0) > seen or "v" not in e]
+        if fresh:
+            self.events = (self.events + fresh)[-300:]
         if data.get("summary"):
             self.summary = data["summary"]
         return {
@@ -90,7 +94,7 @@ class ProcessorLink:
             "cameras": data.get("cameras") or {},
             "detections": data.get("detections") or {},
             "removed": data.get("removed") or [],
-            "events": data.get("events") or [],
+            "events": fresh,
             "summary": data.get("summary"),
         }
 
@@ -193,20 +197,37 @@ def test_source(source: str, timeout_s: float = 10) -> dict:
         cap.release()
 
 
-def build_router(settings: Settings, require_login, db_func, event_id_func, ws_authorized) -> APIRouter:
+def build_router(settings: Settings, require_login, db_func, event_id_func, ws_authorized, default_event=None) -> APIRouter:
     router = APIRouter()
-    manager = CameraManager(settings.cameras_file)
+    default_event = default_event or (lambda: settings.event_slug)
     link = ProcessorLink(settings)
     router.link = link  # type: ignore[attr-defined]  (used by tests)
 
-    def merged_cameras() -> list[dict]:
+    def manager_for(event: str | None) -> DbCameraManager:
+        slug = event or default_event()
+        if event_id_func(slug) is None:
+            raise HTTPException(status_code=404, detail="no such event; create it on the Events page first")
+        return DbCameraManager(db_func(), slug)
+
+    def running() -> str | None:
+        from .event_registry import running_event
+
+        try:
+            return running_event(db_func())
+        except Exception:  # noqa: BLE001
+            return None
+
+    def merged_cameras(manager: DbCameraManager) -> list[dict]:
         out = []
+        is_running = running() == manager.event_slug
         for cam in manager.load():
             view = CameraManager.public_view(cam)
-            live = link.cameras.get(cam.id) if link.online else None
+            live = link.cameras.get(cam.id) if link.online and is_running else None
             view["live"] = live
             if not cam.enabled:
                 view["status"] = "DISABLED"
+            elif not is_running:
+                view["status"] = "EVENT STOPPED"  # only the running event's cameras are connected
             elif live:
                 view["status"] = live.get("status", "CONNECTING")
             else:
@@ -215,16 +236,15 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         return out
 
     @router.get("/api/cameras")
-    async def list_cameras(_: str = Depends(require_login)):
+    async def list_cameras(event: str = Query(default=None), _: str = Depends(require_login)):
         await link.refresh()
-        try:
-            cams = merged_cameras()
-        except ValueError as exc:
-            raise HTTPException(status_code=500, detail=f"cameras file has an error: {exc}")
-        return {"processor_online": link.online, "cameras": cams}
+        manager = manager_for(event)
+        return {"processor_online": link.online, "event": manager.event_slug,
+                "event_running": running() == manager.event_slug, "cameras": merged_cameras(manager)}
 
     @router.post("/api/cameras", status_code=201)
-    def add_camera(data: dict = Body(...), _: str = Depends(require_login)):
+    def add_camera(data: dict = Body(...), event: str = Query(default=None), _: str = Depends(require_login)):
+        manager = manager_for(event)
         try:
             cam = manager.add(data)
         except ValueError as exc:
@@ -232,7 +252,8 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         return CameraManager.public_view(cam)
 
     @router.put("/api/cameras/{cam_id}")
-    def update_camera(cam_id: str, data: dict = Body(...), _: str = Depends(require_login)):
+    def update_camera(cam_id: str, data: dict = Body(...), event: str = Query(default=None), _: str = Depends(require_login)):
+        manager = manager_for(event)
         try:
             cam = manager.update(cam_id, data)
         except KeyError:
@@ -242,7 +263,8 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         return CameraManager.public_view(cam)
 
     @router.delete("/api/cameras/{cam_id}")
-    def delete_camera(cam_id: str, _: str = Depends(require_login)):
+    def delete_camera(cam_id: str, event: str = Query(default=None), _: str = Depends(require_login)):
+        manager = manager_for(event)
         try:
             manager.remove(cam_id)
         except KeyError:
@@ -250,11 +272,11 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         return {"ok": True}
 
     @router.post("/api/cameras/test")
-    async def test_camera(data: dict = Body(...), _: str = Depends(require_login)):
+    async def test_camera(data: dict = Body(...), event: str = Query(default=None), _: str = Depends(require_login)):
         source = (data.get("source") or "").strip()
         cam_id = data.get("camera_id")
         if cam_id and (not source or "****" in source):
-            cam = manager.get(cam_id)
+            cam = manager_for(event).get(cam_id)
             if cam is None:
                 raise HTTPException(status_code=404, detail="camera not found")
             from .camera_manager import merge_source
@@ -265,6 +287,10 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         if "****" in source:
             raise HTTPException(status_code=400, detail="enter the full camera link including the password")
         try:
+            validate_source(source)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        try:
             result = await asyncio.wait_for(asyncio.to_thread(test_source, source), timeout=30)
         except asyncio.TimeoutError:
             result = {"ok": False, "error": "timed out connecting to the camera"}
@@ -273,11 +299,14 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         return result
 
     @router.get("/api/cameras/{cam_id}/snapshot")
-    async def snapshot(cam_id: str, _: str = Depends(require_login)):
+    async def snapshot(cam_id: str, event: str = Query(default=None), _: str = Depends(require_login)):
+        manager = manager_for(event)
         cam = manager.get(cam_id)
         if cam is None:
             raise HTTPException(status_code=404, detail="camera not found")
         try:
+            if running() != manager.event_slug:
+                raise httpx.HTTPError("event not running")
             r = await link.proxy_get(f"/internal/frame/{cam_id}", timeout=12)
             if r.status_code == 200:
                 return Response(r.content, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
@@ -290,9 +319,12 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         return Response(base64.b64decode(result["snapshot"].split(",", 1)[1]), media_type="image/jpeg")
 
     @router.get("/api/cameras/{cam_id}/stream")
-    async def stream(cam_id: str, _: str = Depends(require_login)):
+    async def stream(cam_id: str, event: str = Query(default=None), _: str = Depends(require_login)):
+        manager = manager_for(event)
         if manager.get(cam_id) is None:
             raise HTTPException(status_code=404, detail="camera not found")
+        if running() != manager.event_slug:
+            raise HTTPException(status_code=409, detail="this event isn't running; start it to see live video")
         client = httpx.AsyncClient(base_url=settings.internal_url, headers=link.headers, timeout=httpx.Timeout(None, connect=3))
         try:
             req = client.build_request("GET", f"/internal/stream/{cam_id}")
@@ -347,7 +379,7 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         limit: int = Query(default=100, le=500),
         _: str = Depends(require_login),
     ):
-        eid = event_id_func(event or settings.event_slug)
+        eid = event_id_func(event or default_event())
         if eid is None:
             return {"events": []}
         sql = """SELECT id, extract(epoch from at), camera_id, type, track_id, person_id, confidence, message
@@ -374,7 +406,7 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
     # -- Analytics -----------------------------------------------------------------------
     @router.get("/api/analytics")
     def analytics(event: str = Query(default=None), _: str = Depends(require_login)):
-        eid = event_id_func(event or settings.event_slug)
+        eid = event_id_func(event or default_event())
         if eid is None:
             return {"cameras": [], "events_by_type": {}, "zones": {}}
         d = db_func()
@@ -399,7 +431,7 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         zones = dict(d.execute(
             "SELECT zone, count(DISTINCT person_id) FROM sightings WHERE event_id = %s AND zone IS NOT NULL GROUP BY zone", (eid,), fetch="all"
         ))
-        names = {c.id: c.name or c.id for c in manager.load()}
+        names = {c.id: c.name or c.id for c in manager_for(event).load()}
         return {
             "cameras": [{"id": k, "name": names.get(k, k), **v} for k, v in sorted(per_cam.items())],
             "events_by_type": by_type,
@@ -411,8 +443,7 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
     def get_settings(_: str = Depends(require_login)):
         s = settings
         return {
-            "event_slug": s.event_slug,
-            "event_name": s.event_name,
+            "event_slug": default_event(),
             "device": s.device,
             "yolo_model": s.yolo_model,
             "yolo_confidence": s.yolo_confidence,
@@ -425,8 +456,8 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
             "min_track_seconds": s.min_track_seconds,
             "crossing_debounce_seconds": s.crossing_debounce_seconds,
             "retention_days": s.retention_days,
-            "people_folder": str(events_root(s) / s.event_slug / "People"),
-            "cameras_file": s.cameras_file,
+            "people_folder": str(events_root(s) / default_event() / "People"),
+            "events_folder": str(events_root(s)),
             "dashboard_user": s.dashboard_user,
             "redis": bool(s.redis_url),
         }

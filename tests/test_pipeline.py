@@ -50,8 +50,8 @@ def settings(tmp_path):
     return s
 
 
-GATE = CameraConfig(id="entrance", source="x.mp4", role="gate", line=[[0, 0.5], [1, 0.5]], in_side="right")
-HALL = CameraConfig(id="hall", source="y.mp4", role="roaming", zones={"buffet": [[0, 0], [1, 0], [1, 1], [0, 1]]})
+GATE = CameraConfig(id="entrance", source="x.mp4", role="entry", line=[[0, 0.5], [1, 0.5]], in_side="right")
+HALL = CameraConfig(id="hall", source="y.mp4", role="monitoring", zones={"buffet": [[0, 0], [1, 0], [1, 1], [0, 1]]})
 
 
 def make(tmp_path, store=None, look=None):
@@ -90,11 +90,11 @@ def test_one_person_walking_through_is_one_guest_one_entry_one_folder(tmp_path):
     snap = p.snapshot()
     assert (snap["unique_guests"], snap["total_in"], snap["inside"]) == (1, 1, 1)
     folders = sorted(d.name for d in storage.people_dir.iterdir())
-    assert folders == ["000001"]
-    files = sorted(f.name for f in (storage.people_dir / "000001").iterdir())
-    assert files == ["metadata.json", "person_000001_entrance.jpg"]
-    meta = json.loads((storage.people_dir / "000001" / "metadata.json").read_text())
-    assert meta["person_id"] == "000001" and meta["status"] == "inside" and meta["confirmed_entries"] == 1
+    assert folders == ["GUEST_001"]
+    files = sorted(str(f.relative_to(storage.people_dir / "GUEST_001")) for f in (storage.people_dir / "GUEST_001").rglob("*") if f.is_file())
+    assert files == ["metadata.json", "photos/GUEST_001_entrance.jpg"]
+    meta = json.loads((storage.people_dir / "GUEST_001" / "metadata.json").read_text())
+    assert meta["person_id"] == "GUEST_001" and meta["status"] == "inside" and meta["confirmed_entries"] == 1
     assert [c["status"] for c in store.crossings if c["direction"] == "in"].count("confirmed") == 1
 
 
@@ -105,7 +105,7 @@ def test_person_standing_in_view_for_30_seconds_is_one_guest(tmp_path):
         p.process("hall", frame_with([(box, 180)]), [Detection(5, box, 0.9)], now=i * 0.2)
     finish(p, 30.0)
     assert p.snapshot()["unique_guests"] == 1
-    assert [d.name for d in storage.people_dir.iterdir()] == ["000001"]
+    assert [d.name for d in storage.people_dir.iterdir()] == ["GUEST_001"]
     assert p.snapshot()["total_in"] == 0  # appearing on a camera is not an entry
     assert p.snapshot()["inside"] == 1   # but seen on an inside camera = inside
 
@@ -123,8 +123,8 @@ def test_same_person_on_another_camera_and_returning_keeps_the_id(tmp_path):
     snap = p.snapshot()
     assert snap["unique_guests"] == 1
     assert snap["total_in"] == 2  # two physical entries, one guest
-    assert sorted(f.name for f in (storage.people_dir / "000001").iterdir()) == [
-        "metadata.json", "person_000001_entrance.jpg", "person_000001_hall.jpg"]
+    assert sorted(f.name for f in (storage.people_dir / "GUEST_001").rglob("*") if f.is_file()) == [
+        "GUEST_001_entrance.jpg", "GUEST_001_hall.jpg", "metadata.json"]
 
 
 def test_two_people_walking_in_together_are_two_guests(tmp_path):
@@ -137,7 +137,7 @@ def test_two_people_walking_in_together_are_two_guests(tmp_path):
     finish(p, t)
     snap = p.snapshot()
     assert (snap["unique_guests"], snap["total_in"]) == (2, 2)
-    assert sorted(d.name for d in storage.people_dir.iterdir()) == ["000001", "000002"]
+    assert sorted(d.name for d in storage.people_dir.iterdir()) == ["GUEST_001", "GUEST_002"]
 
 
 def test_brief_false_detection_crossing_the_line_is_not_counted(tmp_path):
@@ -176,13 +176,13 @@ def test_uncertain_match_goes_to_review_and_is_not_counted(tmp_path):
     p, store, storage = make(tmp_path, look=look)
     t = walk_in(p, 0.0, shade=200)
     p.maybe_checkpoint(t + 30, force=True)
-    # Different person who looks a lot like 000001: not sure.
+    # Different person who looks a lot like GUEST_001: not sure.
     walk_in(p, 100.0, track_ids=(5,), shade=120)
     finish(p, 200)
     snap = p.snapshot()
     assert snap["unique_guests"] == 1 and snap["pending_review"] == 1
     review = [m for m in store.matches if m["status"] == "pending"]
-    assert review and review[0]["candidate"] == "000001"
+    assert review and review[0]["candidate"] == "GUEST_001"
     assert (storage.review_dir / f"review_{store.matches.index(review[0]) + 1}.jpg").exists()
     assert [c["status"] for c in store.crossings if c["at"] >= 100] == ["unresolved"]
 
@@ -200,7 +200,7 @@ def test_restart_keeps_ids_counts_and_folders(tmp_path):
         p2.process("hall", frame_with([(box, 200)]), [Detection(1, box, 0.9)], now=500 + i * 0.2)
     finish(p2, 600)
     assert p2.snapshot()["unique_guests"] == 1
-    assert [d.name for d in storage.people_dir.iterdir()] == ["000001"]
+    assert [d.name for d in storage.people_dir.iterdir()] == ["GUEST_001"]
 
 
 def test_two_cameras_see_the_same_new_person_at_once(tmp_path):
@@ -212,7 +212,7 @@ def test_two_cameras_see_the_same_new_person_at_once(tmp_path):
         p.process("hall", frame_with([(b, 200)]), [Detection(3, b, 0.9)], now=t)
     finish(p, 10)
     assert p.snapshot()["unique_guests"] == 1
-    assert [d.name for d in storage.people_dir.iterdir()] == ["000001"]
+    assert [d.name for d in storage.people_dir.iterdir()] == ["GUEST_001"]
 
 
 def test_duplicate_box_on_one_person_is_one_detection(tmp_path):

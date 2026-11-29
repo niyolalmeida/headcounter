@@ -5,11 +5,15 @@ weddings and events.
 
 * **Live count** of people inside, plus the number of **unique guests** (the
   number that matters for catering).
-* **One real person = one guest ID** (`000001`, `000002`, ...) for the whole
+* **Everything from the website**: create an event (name + host), add its
+  cameras (name, RTSP link, role ENTRY / EXIT / MONITORING), drag the
+  counting line across the doorway, press **Start event**. No Notepad, no
+  config files.
+* **One real person = one guest ID** (`GUEST_001`, `GUEST_002`, ...) for the whole
   event, recognised by body and clothing appearance (no face recognition,
   no names), so nobody is counted twice: not when they stand in view for an
   hour, walk past again, show up on another camera, or leave and come back.
-* **One folder per guest** (`People/000001/`), with one photo per camera of
+* **One folder per guest** (`People/GUEST_001/photos/`), with one photo per camera of
   only that person, plus `metadata.json`. Browse them on the **People** page.
 * **Unsure? Not counted.** A match the system isn't sure about goes to a
   review queue instead of changing the count.
@@ -47,7 +51,7 @@ weddings and events.
         ▼
  ┌─────────────────────────────────────────────┐
  │ identity.py match against known guests  ──► │ unique ID per person
- │ counting.py gate-line in/out crossings  ──► │ inside now
+ │ counting.py entry/exit line crossings ──► │ inside now
  │ photos.py   best crop per person/camera ──► │ events/<event>/People/<ID>/
  └─────────────────────────────────────────────┘
         │                         │
@@ -61,20 +65,58 @@ weddings and events.
    (127.0.0.1:8001, token) ─────────┘  + MJPEG video of the analysed frames
 ```
 
+### Events
+
+Each wedding or function is an **event**, created on the website's home page
+(**All events** → **+ CREATE NEW EVENT** → Event Name, Event Host →
+**CREATE EVENT**). It gets a permanent **Event ID** such as
+`sharma-wedding-3f9a`, a database row, and its own folder
+`data/events/<Event ID>/People/`. A double click or a retried request never
+creates two events (each form sends a request id; the database has a unique
+index on it).
+
+* Events are listed on the home page and can be reopened any time. Each has
+  its own cameras, guests, counts and People folders.
+* **Start event** makes it the running event; the camera processor follows
+  it within 2 seconds, with no restart. Only one event runs at a time
+  (enforced by a unique index in PostgreSQL): starting another one stops the
+  first. **Stop event** disconnects its cameras; nothing is counted while an
+  event is stopped.
+* Upgrading from an older version: cameras from `config/cameras.yaml` are
+  moved into the database once, under the `EVENT_SLUG` event from `.env`
+  (which is started if nothing is running), and the file is renamed
+  `cameras.yaml.imported`. Old `000001` guest IDs and folders become
+  `GUEST_001`.
+
 ### Live camera monitoring
 
-The dashboard has a sidebar: **Current Event** (the counts), **People**
+The dashboard has a sidebar: **All events**, **Current Event** (the counts), **People**
 (one folder per guest, and the review queue), **Cameras**, **Settings**, and
 under "More" **Detection Logs** and **Analytics**.
 
 * **Cameras** shows every camera in a grid (or one at a time, or full
   screen) with its live video, status (ONLINE / CONNECTING / OFFLINE /
   DISABLED), FPS, people in view, and an overlay box per person.
-* Cameras are added, tested, edited and removed there. They are saved in
-  `config/cameras.yaml` on the Headcounter computer; the processor picks up
-  changes within 2 seconds, without a restart. Each camera can have
-  processing or AI switched off, its own AI frames per second, an entry line
-  and zones drawn on its picture.
+* Cameras are added (**+ ADD CAMERA**), tested, edited, switched on/off and
+  removed there, per event. They are saved in PostgreSQL (table `cameras`);
+  the processor picks up changes within 2 seconds, without a restart. Each
+  camera has a name, an RTSP link, a **role**, and can have processing or AI
+  switched off, its own AI frames per second, a counting line and zones.
+* Roles (one per camera):
+  * **ENTRY**: counts confirmed guests crossing the line from OUTSIDE to
+    INSIDE. Crossings the other way are logged and ignored.
+  * **EXIT**: counts confirmed guests crossing from INSIDE to OUTSIDE.
+  * **MONITORING** (hall, buffet, stage): recognises guests and records
+    zones, never counts entries or exits.
+  If one door is used both ways, either give it two cameras (ENTRY and
+  EXIT) or accept that exits through it are not counted.
+* The line tool shows the camera's real picture (from **Test connection**):
+  drag the two round ends across the doorway, **Swap inside / outside** if
+  needed, and save. Coordinates are stored as fractions of the picture
+  (0–1), so they work at any resolution. The line is drawn on the live
+  video too.
+* A camera shows **ONLINE** only after the processor has received frames
+  from it. Before the event starts it shows **EVENT STOPPED**.
 * Camera passwords never leave the Headcounter computer: the browser only
   ever sees `user:****@`, and errors and logs are scrubbed.
 * Video: the processor streams the exact frames it analysed (as MJPEG, only
@@ -89,9 +131,11 @@ Different numbers, never mixed up:
 * **Unique Guests**: confirmed people (one per folder). The catering number.
 * **Currently Inside**: confirmed guests whose last confirmed move was in
   (or who were seen on an inside camera since).
-* **Entries / Exits**: confirmed crossings of a gate line by a confirmed
+* **Unresolved observations**: seen but not counted: crossings by people
+  who were never confirmed, plus uncertain matches waiting for review.
+* **Entries / Exits**: confirmed crossings of an ENTRY / EXIT line by a confirmed
   guest. One guest can enter several times; that is still one guest.
-* **Total Detections** (technical): person boxes found in frames. Every
+* **Raw detections** (technical): person boxes found in frames. Every
   frame counts, so this is never a number of people.
 * **Camera track** (`PERSON #104`): one person followed by ByteTrack in one
   camera's view. Local to that camera and never used as a guest ID.
@@ -132,10 +176,16 @@ missed detections (very crowded halls, unusual camera angles, low light).
    guest, even in matching outfits.
 5. When ByteTrack gives one person a new number mid-walk (same camera, same
    spot, within 3 s), the person continues.
-6. Two cameras seeing a new person at once: the second waits for the first
+6. **Camera-to-camera walks**: if a borderline match (within
+   0.04 below `REID_MATCH_THRESHOLD`) is the only close guest, and that
+   guest was last seen on a *different* camera within `TRANSITION_SECONDS`
+   (default 180) and is not in view anywhere now, it is accepted as the
+   same guest (`appearance+transition`). The same look after a long gap,
+   or with a second close candidate, still goes to review.
+7. Two cameras seeing a new person at once: the second waits for the first
    decision and matches it, so one ID and one folder.
-7. Duplicate boxes on one person (overlap ≥ 70%) count once.
-8. Numbers come from a locked counter row in PostgreSQL, with a unique
+8. Duplicate boxes on one person (overlap ≥ 70%) count once.
+9. Numbers come from a locked counter row in PostgreSQL, with a unique
    (event, number) constraint, so two cameras can never get the same number.
 
 The thresholds default per matcher (OSNet 0.70 / 0.55, colour 0.88 / 0.75);
@@ -144,10 +194,13 @@ Higher means stricter: fewer wrong merges, more reviews.
 
 ### Entries and exits
 
-* A gate camera has a line; crossing it counts only after the person's feet
+* An ENTRY or EXIT camera has a line; crossing it counts only after the person's feet
   are clearly on the other side for `CROSSING_CONFIRM_FRAMES` frames in a
   row. Jitter near the line, or a box jumping when legs are hidden, does
   not count.
+* Every crossing goes into the attendance ledger (`crossings`) with a
+  unique key (session, camera, track, direction, time), so the same crossing
+  is never written twice, even after a retry.
 * Crossings belong to the **guest**, not the track: a guest repeating
   their last move (in again with no out in between) within
   `CROSSING_DEBOUNCE_SECONDS` is the same walk seen twice and is ignored.
@@ -160,17 +213,18 @@ Higher means stricter: fewer wrong merges, more reviews.
 ### People folders
 
 ```
-<data>/events/<EVENT_SLUG>/People/000001/person_000001_<camera>.jpg
-                                        /metadata.json
-                          /People/000002/...
+data/events/<Event ID>/People/GUEST_001/photos/GUEST_001_<camera>.jpg
+                                       /metadata.json
+                     /People/GUEST_002/...
                           /Review/review_<n>.jpg   (uncertain, waiting for review)
 ```
 
 * A folder is created only when a person is confirmed. One photo per camera:
   the best crop of only that person (sharp, large, whole body, not
   overlapped), replaced only by a clearly better shot.
-* `metadata.json` holds the ID, first/last seen, cameras, status
-  (Inside/Exited/Unknown), entries and exits. PostgreSQL is the source of
+* `metadata.json` holds the ID, event, first/last detected, cameras, status
+  (Inside/Exited/Unknown), entries and exits, the entry/exit history, and
+  for each photo its camera, time saved, quality score and size. PostgreSQL is the source of
   truth; the file is a copy next to the photos.
 * Merging two guests or deleting one on the People page updates the
   database and the folders together. Numbers are never reused.
@@ -241,15 +295,12 @@ PostgreSQL (updated every few seconds).
    under "Same-domain ReID" / MSMT17 download **osnet_x1_0**, and save it as
    `/opt/headcounter/models/osnet_x1_0_msmt17.pth`. Without it, a simpler
    colour-based outfit match is used.
-4. **Add your cameras** on the dashboard's **Cameras** page (**+ Add
-   camera**, paste the RTSP link, **Test connection**, Save). Make the
-   entrance camera an *Entrance* and set its line across the doorway.
-5. **For each event**, set `EVENT_SLUG` and `EVENT_NAME` in
-   `/opt/headcounter/.env`, then:
-   ```bash
-   sudo systemctl restart headcounter-processor
-   ```
-6. Open the dashboard: `http://<machine-ip>:8000` (login `admin` and the
+4. **For each event**, open the dashboard, click **All events** →
+   **+ CREATE NEW EVENT**, enter the name and host, then **+ ADD CAMERA**
+   for each camera (name, RTSP link, role, **Test connection**, drag the line
+   for ENTRY/EXIT, Save) and press **Start event**. Nothing to edit in
+   `.env` and no restart.
+5. Open the dashboard: `http://<machine-ip>:8000` (login `admin` and the
    printed password). Forgot it? Run
    `sudo -u headcounter /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --env /opt/headcounter/.env`
    and restart both services.
@@ -270,7 +321,7 @@ pip install torch torchvision          # pick the right command at pytorch.org
 pip install -r requirements-ml.txt
 cp .env.example .env                   # then edit: localhost for DB/Redis, DEVICE
 set -a; source .env; set +a
-python -m headcounter.pipeline --cameras config/cameras.yaml
+python -m headcounter.pipeline          # follows the event started on the website
 uvicorn headcounter.api:app --port 8000
 ```
 
@@ -304,6 +355,11 @@ pytest
 HEADCOUNTER_TEST_DATABASE_URL=postgresql://user:pw@localhost/testdb pytest
 ```
 
+`tests/test_acceptance.py` follows the specification's acceptance groups
+(events, cameras, entry/exit, identity, folders, reliability). The website
+journey is checked in a real browser by `tests/frontend/journey_check.js`
+(see TESTING.md).
+
 ---
 
 ## Photos
@@ -311,7 +367,7 @@ HEADCOUNTER_TEST_DATABASE_URL=postgresql://user:pw@localhost/testdb pytest
 See "People folders" above for the layout. In short:
 
 * One folder per confirmed guest, containing only that guest.
-* One photo per camera (`person_000001_entrance.jpg`), replaced only when a
+* One photo per camera (`photos/GUEST_001_entrance.jpg`), replaced only when a
   clearly better shot comes along (sharper, larger, whole body in view).
 * Crops where another person overlaps the guest are skipped, so photos never
   show two people.
@@ -327,15 +383,15 @@ Plain PostgreSQL, no extensions. Body-appearance vectors are stored as
 
 | Table | What it holds |
 |---|---|
-| `events` | One row per wedding/function, and the last person number issued |
-| `cameras` | Cameras used for each event and their role |
-| `persons` | One row per confirmed guest: ID (`000001`), number (unique per event), first/last seen, status, entries/exits, merged duplicates |
+| `events` | One row per wedding/function: Event ID, name, host, status (setup/running/stopped), the last guest number issued |
+| `cameras` | Each event's cameras: name, RTSP link (never sent to the browser), role, line, inside side, zones, on/off |
+| `persons` | One row per confirmed guest: ID (`GUEST_001`), number (unique per event), first/last seen, status, entries/exits, merged duplicates |
 | `embeddings` | Body-appearance vectors used for re-identification (which matcher made them is recorded) |
 | `camera_tracks` | Every camera track (ByteTrack number on one camera) and the guest it was linked to, or uncertain/unconfirmed |
 | `identity_matches` | Every identity decision (matched/new/uncertain, similarity), and the review queue (`status = 'pending'`) |
 | `sightings` | Where/when each guest was seen, with zone (e.g. `buffet`) |
 | `photos` | Best photo per guest per camera, with quality score |
-| `crossings` | Every in/out crossing at a gate line: confirmed, ignored (debounce) or unresolved (not counted) |
+| `crossings` | Attendance ledger: every in/out crossing at an ENTRY/EXIT line: confirmed, ignored (debounce) or unresolved (not counted), with a unique key against duplicates |
 | `counts` | Count snapshots every few seconds (charts and crash recovery) |
 | `detection_events` | Activity feed history: tracks, guest matches, zones, camera connects/disconnects |
 
@@ -367,7 +423,7 @@ Preview without deleting: `python -m headcounter.retention --dry-run`.
 | Machine restarts | Windows: PostgreSQL is a Windows service and Task Scheduler starts the processor and dashboard at boot. Ubuntu: systemd does the same |
 | A service crashes | It's restarted within seconds (a restart loop in `scripts/windows/run.ps1`, or systemd `Restart=always`) |
 | Camera drops / reboots | Each camera reconnects on its own with backoff; other cameras keep working |
-| Losing guest IDs | Every new guest and their appearance vectors are committed to PostgreSQL immediately; on restart all known guests are reloaded, so returning guests keep their IDs and numbering continues (`000143` → `000144`) |
+| Losing guest IDs | Every new guest and their appearance vectors are committed to PostgreSQL immediately; on restart all known guests are reloaded, so returning guests keep their IDs and numbering continues (`GUEST_143` → `GUEST_144`). IDs are never regenerated or reused |
 | Losing the count | Every crossing is a committed database row; on restart the in/out totals are rebuilt from them. Snapshots every `CHECKPOINT_SECONDS` (5 s) also go to the `counts` table |
 | Half-written photos | Photos are written to a temp file, flushed to disk, then renamed in one step |
 | Redis lost | Redis is optional and only a cache; the dashboard falls back to PostgreSQL |
@@ -376,6 +432,24 @@ Preview without deleting: `python -m headcounter.retention --dry-run`.
 
 Also worth doing in the BIOS: set **"Restore on AC power loss" = Power On**,
 so the PC boots by itself when power returns.
+
+### Backup and restore
+
+* **Back up now**: `hc backup` (Windows) or `python scripts/backup.py`. It
+  writes a `pg_dump` file to `data\backups` (Windows) or `BACKUP_DIR`. The
+  nightly job does the same and keeps `BACKUP_KEEP_DAYS` (7) days.
+* **Also copy** the `data\events` folder (People folders and photos) and
+  `.env` to an external drive. The database holds the events, cameras
+  (including RTSP passwords: keep backups private), guests and counts.
+* **Restore** on the same or a new PC (stop the processor and dashboard first):
+  ```
+  pg_restore --clean --if-exists -d "<DATABASE_URL>" data/backups/<file>.dump
+  ```
+  then copy `data\events` back and start the services. Guest numbering
+  continues from the restored database.
+* Upgrades never delete data: the schema file only adds tables, columns
+  and indexes (`IF NOT EXISTS`), and renames old IDs (`000001` →
+  `GUEST_001`) in place.
 
 ---
 
@@ -441,16 +515,18 @@ docker compose up -d --build
 
 ```
 headcounter/
-  config.py      settings (.env) and camera YAML
+  config.py      settings (.env), camera roles and line checks, replay YAML
+  event_registry.py  events: create (idempotent), list, start/stop
+  events_api.py  Events page API
   ingest.py      camera threads, reconnects, video replay
   models.py      YOLO11 + ByteTrack, OSNet body re-ID (pretrained)
   identity.py    unique IDs, duplicate avoidance, merges
-  counting.py    gate-line in/out, zones
+  counting.py    line crossings (ENTRY/EXIT), per-guest debounce, zones
   photos.py      best photo per guest per camera
   storage.py     People folders on disk (atomic writes)
   people_api.py  People page and review queue API
   pipeline.py    main loop, camera workers, health, checkpoints
-  camera_manager.py  add/edit/remove cameras (cameras.yaml), link masking
+  camera_manager.py  add/edit/remove cameras (database; YAML for replays), link checks and masking
   events.py      live hub and activity events
   live_server.py processor's private live link (video + updates)
   cameras_api.py Cameras page API, WebSocket, video proxy, logs, analytics

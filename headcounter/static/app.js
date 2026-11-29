@@ -1,6 +1,6 @@
 /* Headcounter dashboard. Plain JavaScript, no build step.
  *
- * Pages: Dashboard, Cameras, Guest Directory, Detection Logs, Analytics, Settings.
+ * Pages: Events (home), Current Event, People, Cameras, Detection Logs, Analytics, Settings.
  * Live data: /ws/live (dashboard counts) and /ws/cameras (camera health,
  * detection boxes, activity events). Video: /api/cameras/<id>/stream (MJPEG).
  * Everything shown comes from the server; nothing here is simulated.
@@ -14,8 +14,9 @@ const el = (tag, cls, text) => {
   if (text !== undefined && text !== null) e.textContent = text;
   return e;
 };
-// Optional ?event=<slug> shows another event (e.g. a replay test).
-const EVENT = new URLSearchParams(location.search).get("event");
+// ?event=<Event ID> picks the event; without it the running (else newest)
+// event is shown, and pinned once known so every request agrees.
+let EVENT = new URLSearchParams(location.search).get("event");
 const q = (path, extra = "") => {
   const params = new URLSearchParams(extra);
   if (EVENT) params.set("event", EVENT);
@@ -44,7 +45,7 @@ const fmtAgo = (t) => {
 const pct = (c) => (c === null || c === undefined ? "" : `${Math.round(c * 100)}%`);
 
 /* ------------------------------------------------------------------ routing */
-const pages = ["event", "people", "cameras", "logs", "analytics", "settings"];
+const pages = ["events", "event", "people", "cameras", "logs", "analytics", "settings"];
 const onShow = {};
 function route() {
   let [page, ...rest] = location.hash.slice(1).split("/");
@@ -55,18 +56,133 @@ function route() {
 }
 window.addEventListener("hashchange", route);
 
+/* ------------------------------------------------------------------- events */
+const evs = { list: [], running: null, current: null, loaded: false, requestId: null, startArmed: null };
+const viewingRunning = () => !!(evs.current && evs.running === evs.current.slug);
+const eventUrl = (slug, page) => `/?event=${encodeURIComponent(slug)}#${page}`;
+function newRequestId() {
+  const a = new Uint8Array(16); crypto.getRandomValues(a);  // works on plain http too
+  return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function loadEvents() {
+  const before = evs.running;
+  try {
+    const d = await api("/api/event-registry");
+    evs.list = d.events; evs.running = d.running; evs.loaded = true;
+    const slug = EVENT || d.running || (d.events[0] && d.events[0].slug);
+    evs.current = d.events.find((e) => e.slug === slug) || null;
+  } catch (e) { evs.error = e.message; }
+  renderSideEvent(); renderEventHeader();
+  if (!$("page-events").hidden) renderEventList();
+  if (evs.loaded && before !== evs.running && cam.loadedOnce) loadCameras();
+  return evs;
+}
+function renderSideEvent() {
+  const c = evs.current;
+  $("side-event-name").textContent = c ? c.name : "No event yet";
+  $("side-event-status").textContent = c ? (c.status === "running" ? "● Running" : c.status === "setup" ? "Setting up" : "Stopped") : "";
+}
+function renderEventList() {
+  const box = $("event-list"); box.innerHTML = "";
+  if (!evs.list.length) {
+    const e = el("div", "empty");
+    e.append(el("h2", null, "No events yet"), el("p", null, "Click “+ CREATE NEW EVENT”, enter the event name and host, then add the cameras."));
+    box.append(e); $("event-form").hidden = false; return;
+  }
+  for (const ev of evs.list) {
+    const card = el("div", "card event-card"); card.dataset.slug = ev.slug;
+    const top = el("div", "row"); top.append(el("h2", null, ev.name), el("span", `ev-status ${ev.status}`, ev.status.toUpperCase()));
+    const meta = el("div", "muted"); meta.append(`Host: ${ev.host || "–"}`);
+    const id = el("div", "muted"); id.append("Event ID: ", el("span", "mono", ev.slug));
+    const nums = el("div", "muted", `${ev.guests} guest${ev.guests === 1 ? "" : "s"} · ${ev.cameras} camera${ev.cameras === 1 ? "" : "s"} · created ${ev.created_at ? new Date(ev.created_at * 1000).toLocaleString() : "–"}`);
+    const actions = el("div", "row actions");
+    const open = el("a", "btn primary", "Open"); open.href = eventUrl(ev.slug, "event");
+    const cams = el("a", "btn", "Cameras"); cams.href = eventUrl(ev.slug, "cameras");
+    actions.append(open, cams, el("span", "spacer"), startStopButton(ev));
+    card.append(top, meta, id, nums, actions); box.append(card);
+  }
+}
+function startStopButton(ev) {
+  const b = el("button", ev.status === "running" ? "btn danger" : "btn", ev.status === "running" ? "Stop event" : "Start event"); b.type = "button";
+  b.onclick = () => (ev.status === "running" ? stopEvent(ev.slug, b) : startEvent(ev.slug, b));
+  return b;
+}
+async function startEvent(slug, btn) {
+  const other = evs.running && evs.running !== slug ? evs.list.find((e) => e.slug === evs.running) : null;
+  if (other && evs.startArmed !== slug) {
+    evs.startArmed = slug;
+    btn.textContent = `Click again: stops “${other.name}”`;
+    return;
+  }
+  evs.startArmed = null; btn.disabled = true;
+  try { await api(`/api/event-registry/${encodeURIComponent(slug)}/start`, { method: "POST" }); }
+  catch (e) { alert(e.message); }
+  btn.disabled = false;
+  await loadEvents(); loadCameras(); pollLive();
+}
+async function stopEvent(slug, btn) {
+  btn.disabled = true;
+  try { await api(`/api/event-registry/${encodeURIComponent(slug)}/stop`, { method: "POST" }); }
+  catch (e) { alert(e.message); }
+  btn.disabled = false;
+  await loadEvents(); loadCameras(); pollLive();
+}
+onShow.events = () => { renderEventList(); loadEvents(); };
+$("new-event-btn").onclick = () => { $("event-form").hidden = false; $("event-form").name.focus(); };
+$("event-cancel").onclick = () => { $("event-form").hidden = true; $("event-error").textContent = ""; };
+for (const inp of $("event-form").querySelectorAll("input")) inp.addEventListener("input", () => { evs.requestId = null; });
+$("event-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = $("event-form"); const btn = $("event-create");
+  if (btn.disabled) return;  // already sending
+  const name = f.name.value.trim(), host = f.host.value.trim();
+  $("event-error").textContent = "";
+  if (!name) { $("event-error").textContent = "Enter the event name."; f.name.focus(); return; }
+  if (!host) { $("event-error").textContent = "Enter the event host."; f.host.focus(); return; }
+  // Same id for retries of the same form: the server never makes two events.
+  evs.requestId = evs.requestId || newRequestId();
+  btn.disabled = true; btn.textContent = "Creating…";
+  try {
+    const ev = await api("/api/event-registry", { method: "POST", body: JSON.stringify({ name, host, request_id: evs.requestId }) });
+    location.href = eventUrl(ev.slug, "cameras");
+  } catch (err) {
+    $("event-error").textContent = err.message;
+    btn.disabled = false; btn.textContent = "CREATE EVENT";
+  }
+});
+function renderEventHeader() {
+  const c = evs.current;
+  if (c) {
+    $("event").textContent = c.name;
+    $("event-meta").textContent = `Host: ${c.host || "–"} · Event ID: ${c.slug}`;
+  } else if (evs.loaded) {
+    $("event").textContent = "No event yet";
+    $("event-meta").textContent = "Create one on the Events page.";
+  }
+  $("start-event").hidden = !c || c.status === "running";
+  $("stop-event").hidden = !c || c.status !== "running";
+  $("start-event").textContent = "Start event";
+  renderEventStatus();
+  renderCamBanner();
+}
+$("start-event").onclick = () => evs.current && startEvent(evs.current.slug, $("start-event"));
+$("stop-event").onclick = () => evs.current && stopEvent(evs.current.slug, $("stop-event"));
+
 /* ------------------------------------------------------------ current event */
-const STATUS_TEXT = { inside: "Inside", exited: "Exited", unknown: "Unknown" };
+const STATUS_TEXT = { inside: "Inside", exited: "Exited", unknown: "Unknown (not sure)" };
+const ROLE_TEXT = { entry: "ENTRY", exit: "EXIT", monitoring: "MONITORING" };
 let lastSnap = {};
 function renderDashboard(s) {
   lastSnap = { ...lastSnap, ...s };
   s = lastSnap;
-  $("event").textContent = s.event_name || s.event || "Current event";
+  if (!evs.current) $("event").textContent = s.event_name || s.event || "Current event";
   $("unique").textContent = s.unique_guests ?? "–"; $("inside").textContent = s.inside ?? "–";
   $("in").textContent = s.total_in ?? "–"; $("out").textContent = s.total_out ?? "–";
   $("detections").textContent = s.total_detections ?? "–";
   const pending = s.pending_review ?? 0;
   $("pending").textContent = pending;
+  $("unresolved-crossings").textContent = s.unresolved_crossings ?? 0;
+  $("unresolved").textContent = s.unresolved_observations ?? pending + (s.unresolved_crossings ?? 0);
   $("pending").closest(".review-card").classList.toggle("has-items", pending > 0);
   $("review-btn").textContent = `Needs review (${pending})`;
   $("review-btn").classList.toggle("warn", pending > 0);
@@ -75,9 +191,9 @@ function renderDashboard(s) {
     const cams = $("cams"); cams.innerHTML = "";
     for (const [id, c] of Object.entries(s.cameras)) {
       const p = el("span", "pill");
-      const live = cam.live[id] || {};
-      const on = live.status ? live.status === "ONLINE" : c.connected;
-      p.append(el("span", `dot ${on === false ? "off" : on ? "on" : ""}`), `${c.name || id} · ${c.role === "gate" ? "entrance" : "inside"}`);
+      const live = viewingRunning() ? cam.live[id] || {} : {};
+      const on = live.status ? live.status === "ONLINE" : viewingRunning() ? c.connected : false;
+      p.append(el("span", `dot ${on === false ? "off" : on ? "on" : ""}`), `${c.name || id} · ${ROLE_TEXT[c.role] || c.role}`);
       cams.append(p);
     }
     if (!Object.keys(s.cameras).length) cams.append(el("span", "muted", "No cameras yet"));
@@ -85,12 +201,14 @@ function renderDashboard(s) {
   renderEventStatus();
 }
 function renderEventStatus() {
-  const total = cam.configs.filter((c) => c.enabled).length || Object.keys(cam.live).length;
-  const online = Object.values(cam.live).filter((c) => c.status === "ONLINE").length;
+  const total = cam.configs.filter((c) => c.enabled).length;
+  const online = viewingRunning() ? cam.configs.filter((c) => (cam.live[c.id] || {}).status === "ONLINE").length : 0;
   $("cams-connected").textContent = total ? `${online} / ${total}` : "0";
   const st = $("event-status");
   let text, cls;
-  if (!cam.processorOnline) { text = "Camera processor not running"; cls = "off"; }
+  if (evs.loaded && !evs.current) { text = "No event"; cls = "warn"; }
+  else if (evs.current && evs.current.status !== "running") { text = evs.current.status === "setup" ? "Not started yet" : "Event stopped"; cls = "warn"; }
+  else if (!cam.processorOnline) { text = "Camera processor not running"; cls = "off"; }
   else if (!total) { text = "No cameras set up"; cls = "warn"; }
   else if (!online) { text = "Waiting for cameras"; cls = "warn"; }
   else { text = "Live: counting"; cls = "on"; }
@@ -134,7 +252,7 @@ function showPeoplePart(part) {
 }
 onShow.people = (sub) => {
   if (sub === "review") return showReview();
-  if (/^[0-9]{6,9}$/.test(sub)) return showPerson(sub);
+  if (/^GUEST_[0-9]{3,9}$/.test(sub)) return showPerson(sub);
   return showPeopleRoot();
 };
 async function showPeopleRoot() {
@@ -156,13 +274,13 @@ function renderFolders() {
   const root = $("people-root"); root.innerHTML = "";
   if (!people.list.length) {
     const box = el("div", "empty");
-    box.append(el("h2", null, $("people-search").value ? "No person with that ID" : "No confirmed people yet"));
+    box.append(el("h2", null, $("people-search").value ? "No guest with that ID" : "No confirmed guests yet"));
     box.append(el("p", null, "A folder appears here when a camera has seen a person clearly enough to confirm them as a new guest. Brief or uncertain detections are not given a folder."));
     root.append(box); return;
   }
   if (people.view === "list") {
     const t = el("table", "log-table people-table");
-    const h = el("tr"); for (const x of ["", "Person ID", "First detected", "Last detected", "Status", "Entries", "Photos"]) h.append(el("th", null, x));
+    const h = el("tr"); for (const x of ["", "Guest ID", "First detected", "Last detected", "Status", "Entries", "Photos"]) h.append(el("th", null, x));
     t.append(h);
     for (const p of people.list) {
       const r = el("tr", "clickable"); r.onclick = () => { location.hash = `people/${p.person_id}`; };
@@ -177,7 +295,7 @@ function renderFolders() {
   for (const p of people.list) {
     const a = el("a", "folder"); a.href = `#people/${p.person_id}`; a.title = `Open folder ${p.person_id}`;
     const thumb = el("div", "folder-thumb");
-    if (p.thumbnail) { const i = el("img"); i.src = p.thumbnail; i.alt = `Person ${p.person_id}`; i.loading = "lazy"; thumb.append(i); }
+    if (p.thumbnail) { const i = el("img"); i.src = p.thumbnail; i.alt = `Guest ${p.person_id}`; i.loading = "lazy"; thumb.append(i); }
     else thumb.append(el("span", "nophoto muted", "No clear photo yet"));
     const tab = el("div", "folder-tab");
     a.append(tab, thumb, el("div", "folder-name mono", p.person_id),
@@ -203,25 +321,25 @@ async function showPerson(pid) {
   const head = el("div", "card person-detail");
   const kv = el("table", "kv");
   const rows = [
-    ["Person ID", p.person_id], ["First detected", fmtDateTime(p.first_seen)], ["Last detected", fmtDateTime(p.last_seen)],
+    ["Guest ID", p.person_id], ["Identity", "CONFIRMED (one real person, body appearance only)"], ["First detected", fmtDateTime(p.first_seen)], ["Last detected", fmtDateTime(p.last_seen)],
     ["Cameras", (p.cameras || []).map(camName).join(", ") || "–"], ["Status", null],
     ["Confirmed entries / exits", `${p.entries} / ${p.exits}`], ["Folder", p.folder],
   ];
   for (const [k, val] of rows) {
     const r = el("tr"); r.append(el("td", null, k));
-    if (k === "Status") r.append(statusCell(p.status)); else r.append(el("td", k === "Person ID" || k === "Folder" ? "mono" : null, val));
+    if (k === "Status") r.append(statusCell(p.status)); else r.append(el("td", k === "Guest ID" || k === "Folder" ? "mono" : null, val));
     kv.append(r);
   }
   const actions = el("div", "person-actions");
   const back = el("a", "btn", "← People"); back.href = "#people";
   const mergeBtn = el("button", "btn", "Same person as…"); mergeBtn.type = "button";
   mergeBtn.onclick = async () => {
-    const other = prompt(`Person ${pid} is the same guest as which person ID? Their folders will be combined (the lower number is kept).`);
+    const other = prompt(`${pid} is the same guest as which guest ID (e.g. GUEST_007)? Their folders will be combined (the lower number is kept).`);
     if (!other) return;
     try { const r = await api(q(`/api/people/${pid}/merge`), { method: "POST", body: JSON.stringify({ into: other }) }); location.hash = `people/${r.kept}`; }
     catch (e) { alert(e.message); }
   };
-  const del = el("button", "btn danger", "Delete person"); del.type = "button"; let armed = false;
+  const del = el("button", "btn danger", "Reject: not a real guest"); del.type = "button"; let armed = false;
   del.onclick = async () => {
     if (!armed) { armed = true; del.textContent = "Click again: not a real guest, delete"; return; }
     try { await api(q(`/api/people/${pid}`), { method: "DELETE" }); location.hash = "people"; } catch (e) { alert(e.message); }
@@ -237,7 +355,9 @@ async function showPerson(pid) {
     const a = el("a"); a.href = ph.url; a.target = "_blank"; a.rel = "noopener";
     const img = el("img"); img.src = ph.url; img.alt = `${p.person_id} on ${camName(ph.camera)}`; img.loading = "lazy"; a.append(img);
     const cap = el("figcaption");
-    cap.append(el("b", null, camName(ph.camera)), el("span", "muted", ph.file));
+    const q2 = ph.score != null ? ` · quality ${Math.round(ph.score * 100) / 100}` : "";
+    const size = ph.width ? ` · ${ph.width}×${ph.height}` : "";
+    cap.append(el("b", null, camName(ph.camera)), el("span", "muted", `${ph.updated_at ? fmtDateTime(ph.updated_at) : ""}${size}${q2}`), el("span", "muted mono", ph.file));
     const rm = el("button", "link-btn", "Remove photo"); rm.type = "button"; let rmArmed = false;
     rm.onclick = async () => {
       if (!rmArmed) { rmArmed = true; rm.textContent = "Click again to remove"; return; }
@@ -246,18 +366,26 @@ async function showPerson(pid) {
     cap.append(rm); fig.append(a, cap); gal.append(fig);
   }
   v.append(gal);
+  v.append(el("h2", null, "Entry / exit history"));
+  const at = el("table", "log-table");
+  const ah = el("tr"); for (const x of ["Time", "Camera", "Direction"]) ah.append(el("th", null, x)); at.append(ah);
+  for (const a of p.attendance || []) {
+    const r = el("tr"); r.append(el("td", null, fmtDateTime(a.at)), el("td", null, camName(a.camera)), el("td", null, a.direction === "in" ? "Entry (in)" : "Exit (out)")); at.append(r);
+  }
+  if (!(p.attendance || []).length) { const r = el("tr"); const td = el("td", "muted", "No confirmed entries or exits."); td.colSpan = 3; r.append(td); at.append(r); }
+  const aw = el("div", "card table-wrap"); aw.append(at); v.append(aw);
   v.append(el("h2", null, "Files in this folder"));
   const ft = el("table", "log-table files");
   const fh = el("tr"); for (const x of ["Name", "Size", "Modified"]) fh.append(el("th", null, x)); ft.append(fh);
   for (const f of p.files) {
-    const r = el("tr"); const td = el("td", "mono"); const a = el("a", null, f.name); a.href = f.url; a.target = "_blank"; a.rel = "noopener"; td.append(a);
+    const r = el("tr"); const td = el("td", "mono"); const a = el("a", null, f.path || f.name); a.href = f.url; a.target = "_blank"; a.rel = "noopener"; td.append(a);
     r.append(td, el("td", null, `${Math.max(1, Math.round(f.size / 1024))} KB`), el("td", null, fmtDateTime(f.modified))); ft.append(r);
   }
   const fw = el("div", "card table-wrap"); fw.append(ft); v.append(fw);
 }
 
 async function showReview() {
-  crumbs([["People", "#people"], ["Needs review", null]]); showPeoplePart("review-view");
+  crumbs([["People", "#people"], ["Unresolved: needs review", null]]); showPeoplePart("review-view");
   const v = $("review-view"); v.innerHTML = "";
   v.append(el("p", "muted", "The system wasn't sure whether these camera tracks were a guest it had already seen or a new guest, so they were NOT counted. Decide for each one; the counts update within a few seconds."));
   let d;
@@ -269,7 +397,7 @@ async function showReview() {
     const card = el("div", "card review-item");
     const pics = el("div", "review-pics");
     const left = el("figure"); left.append(it.photo ? Object.assign(el("img"), { src: it.photo, alt: "Unconfirmed person" }) : el("div", "nophoto muted", "No clear photo"), el("figcaption", null, `${camName(it.camera_id)} · track #${it.track_id} · ${fmtTime(it.at)}`));
-    const right = el("figure"); right.append(it.candidate_photo ? Object.assign(el("img"), { src: it.candidate_photo, alt: `Person ${it.candidate}` }) : el("div", "nophoto muted", "No photo"), el("figcaption", null, `Closest guest: ${it.candidate || "–"}${it.similarity != null ? ` (similarity ${it.similarity.toFixed(2)})` : ""}`));
+    const right = el("figure"); right.append(it.candidate_photo ? Object.assign(el("img"), { src: it.candidate_photo, alt: `Guest ${it.candidate}` }) : el("div", "nophoto muted", "No photo"), el("figcaption", null, `Closest guest: ${it.candidate || "–"}${it.similarity != null ? ` (similarity ${it.similarity.toFixed(2)})` : ""}`));
     pics.append(left, el("div", "vs", "?"), right);
     const btns = el("div", "review-actions");
     const act = async (body) => {
@@ -278,10 +406,10 @@ async function showReview() {
       catch (e) { alert(e.message); btns.querySelectorAll("button").forEach((b) => { b.disabled = false; }); }
     };
     if (it.candidate) { const same = el("button", "btn primary", `Same person as ${it.candidate}`); same.type = "button"; same.onclick = () => act({ action: "same", person_id: it.candidate }); btns.append(same); }
-    const other = el("button", "btn", "Same as another ID…"); other.type = "button";
-    other.onclick = () => { const id = prompt("Same guest as which person ID?"); if (id) act({ action: "same", person_id: id }); };
+    const other = el("button", "btn", "Same as another guest…"); other.type = "button";
+    other.onclick = () => { const id = prompt("Same guest as which guest ID (e.g. GUEST_007)?"); if (id) act({ action: "same", person_id: id }); };
     const nw = el("button", "btn", "New person"); nw.type = "button"; nw.onclick = () => act({ action: "new" });
-    const dis = el("button", "btn", "Not a person / ignore"); dis.type = "button"; dis.onclick = () => act({ action: "dismiss" });
+    const dis = el("button", "btn", "Reject: not a person"); dis.type = "button"; dis.onclick = () => act({ action: "dismiss" });
     btns.append(other, nw, dis);
     card.append(pics, btns); list.append(card);
   }
@@ -299,13 +427,15 @@ const cam = {
   view: "grid",
   single: null,
   processorOnline: false,
+  eventRunning: false,  // is the event shown here the one the processor is running?
+  loadedOnce: false,
   ws: null,
 };
 const EVENT_LABELS = {
   track_created: "New track", track_updated: "Track updated", track_lost: "Left view",
   guest_new: "New guest confirmed", guest_matched: "Guest recognised", guest_merged: "Guests merged",
   match_uncertain: "Uncertain match", review_queued: "Sent for review", zone_entered: "Zone", line_crossed: "Line crossed (raw)",
-  entry_confirmed: "Entry confirmed", exit_confirmed: "Exit confirmed", crossing_ignored: "Repeat crossing ignored",
+  entry_confirmed: "Entry confirmed", exit_confirmed: "Exit confirmed", crossing_ignored: "Crossing ignored",
   crossing_unresolved: "Crossing not counted",
   camera_connecting: "Connecting", camera_connected: "Connected", camera_reconnected: "Reconnected",
   camera_disconnected: "Disconnected",
@@ -320,11 +450,28 @@ function setProcessor(online) {
   renderEventStatus();
 }
 
+function renderCamBanner() {
+  const b = $("cam-banner"); b.innerHTML = "";
+  const c = evs.current;
+  if (evs.loaded && !c) {
+    b.append(el("span", null, "There is no event yet. Create one first, then add its cameras."));
+    const a = el("a", "btn primary", "Create event"); a.href = "#events"; b.append(a);
+    b.hidden = false; return;
+  }
+  if (!c || c.status === "running") { b.hidden = true; return; }
+  b.append(el("span", null, `“${c.name}” is not running, so its cameras are not connected and nothing is counted. Add and set up cameras now, then start the event.`));
+  b.append(startStopButton(c));
+  b.hidden = false;
+}
+
 async function loadCameras() {
+  if (evs.loaded && !evs.current) { cam.configs = []; cam.loadedOnce = true; renderCamBanner(); buildTiles(); return; }
   try {
-    const d = await api("/api/cameras");
-    cam.configs = d.cameras;
+    const d = await api(q("/api/cameras"));
+    cam.configs = d.cameras; cam.loadedOnce = true;
+    cam.eventRunning = !!d.event_running;
     setProcessor(d.processor_online || cam.processorOnline);
+    renderCamBanner();
   } catch (e) {
     cam.configs = [];
     $("cam-grid").innerHTML = "";
@@ -360,14 +507,15 @@ function buildTiles() {
     const p = el("p", null, "Connect your first CCTV camera:"); box.append(p);
     const ol = el("ol");
     for (const step of [
-      "Click “+ Add camera” at the top right.",
+      "Click “+ ADD CAMERA”.",
       "Give it a name (e.g. Main entrance) and paste the camera's RTSP link, e.g. rtsp://user:password@192.168.1.64:554/Streaming/Channels/102 (Hikvision sub-stream) or rtsp://user:password@192.168.1.108:554/cam/realmonitor?channel=1&subtype=1 (Dahua).",
       "Click “Test connection”. You should see a picture from the camera.",
-      "Choose “Entrance” as the role for the door camera, draw the entry line, and save.",
-      "The camera appears here within a few seconds, with live AI boxes once the camera processor is running (hc start).",
+      "Choose the role: ENTRY for the door people come in by, EXIT for the way out, MONITORING for the hall, buffet or stage.",
+      "For ENTRY and EXIT, drag the ends of the yellow line across the doorway and check which side is INSIDE. Save.",
+      "Start the event. Cameras connect within a few seconds and show live AI boxes while the camera processor runs (hc start).",
     ]) ol.append(el("li", null, step));
     box.append(ol);
-    const b = el("button", "btn primary", "+ Add camera"); b.type = "button"; b.onclick = () => openCameraDialog(null);
+    const b = el("button", "btn primary big-btn", "+ ADD CAMERA"); b.type = "button"; b.onclick = () => openCameraDialog(null);
     box.append(b); grid.append(box);
     return;
   }
@@ -380,6 +528,7 @@ function makeTile(c) {
   const head = el("div", "tile-head");
   const dot = el("span", "dot"); const name = el("span", "name", c.name || c.id);
   const loc = el("span", "loc", c.location ? `· ${c.location}` : "");
+  loc.append(el("span", "role-tag", ROLE_TEXT[c.role] || c.role));
   const badge = el("span", "badge", c.status || "OFFLINE");
   head.append(dot, name, loc, badge);
   const video = el("div", "video");
@@ -411,7 +560,8 @@ function makeTile(c) {
   img.onload = () => { t.loaded = true; t.msg.hidden = true; drawOverlay(c.id); };
   img.onerror = () => {
     t.streaming = false; t.msg.hidden = false;
-    t.msg.textContent = cam.processorOnline ? "Reconnecting to video…" : "Camera processor is not running. Start it with: hc start";
+    t.msg.textContent = !cam.eventRunning ? "Event not running: start the event to connect this camera."
+      : cam.processorOnline ? "Reconnecting to video…" : "Camera processor is not running. Start it with: hc start";
     clearTimeout(t.retry); t.retry = setTimeout(() => startStream(c.id), 3000);
   };
   cam.tiles[c.id] = t;
@@ -423,17 +573,19 @@ function startStream(id) {
   const t = cam.tiles[id];
   if (!t || $("page-cameras").hidden) return;
   const c = t.cfg;
+  if (!cam.eventRunning) { t.msg.hidden = false; t.msg.textContent = "Event not running: start the event to connect this camera."; t.img.removeAttribute("src"); return; }
   if (!c.enabled) { t.msg.hidden = false; t.msg.textContent = "Camera processing is switched off (Edit to turn it on)."; t.img.removeAttribute("src"); return; }
   if (t.tile.hidden) return;
   t.streaming = true; t.loaded = false; t.startedAt = Date.now();
-  t.img.src = `/api/cameras/${encodeURIComponent(id)}/stream?t=${Date.now()}`;
+  t.img.src = q(`/api/cameras/${encodeURIComponent(id)}/stream`, `t=${Date.now()}`);
 }
 function stopStreams() { for (const t of Object.values(cam.tiles)) { t.img.removeAttribute("src"); t.streaming = false; clearTimeout(t.retry); } }
 
 function updateTile(id) {
   const t = cam.tiles[id]; if (!t) return;
-  const live = cam.live[id] || {};
-  const status = t.cfg.enabled ? (live.status || (cam.processorOnline ? "CONNECTING" : "OFFLINE")) : "DISABLED";
+  const live = cam.eventRunning ? cam.live[id] || {} : {};
+  const status = !t.cfg.enabled ? "DISABLED" : !cam.eventRunning ? "EVENT STOPPED"
+    : live.status || (cam.processorOnline ? "CONNECTING" : "OFFLINE");
   t.badge.textContent = status; t.badge.className = `badge ${status}`;
   t.dot.className = `dot ${statusDot(status)}`;
   t.hudFps.textContent = `${live.input_fps ?? 0} fps`;
@@ -449,7 +601,8 @@ function updateTile(id) {
   t.health.textContent = healthText;
   if (status !== "ONLINE" && !t.streaming) {
     t.msg.hidden = false;
-    t.msg.textContent = !cam.processorOnline ? "Camera processor is not running. Start it with: hc start"
+    t.msg.textContent = status === "EVENT STOPPED" ? "Event not running: start the event to connect this camera."
+      : !cam.processorOnline ? "Camera processor is not running. Start it with: hc start"
       : status === "DISABLED" ? "Camera processing is switched off (Edit to turn it on)."
       : status === "CONNECTING" ? "Connecting to camera…"
       : `Camera offline${live.error ? `: ${live.error}` : ""}. Reconnecting automatically…`;
@@ -468,13 +621,18 @@ function drawOverlay(id) {
   const ctx = cv.getContext("2d");
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
   const meta = cam.dets[id];
-  if (!meta || !$("show-boxes").checked || !t.streaming) return;
-  if (Date.now() / 1000 - meta.rx > 2.5) return;  // stale: no fresh boxes (camera stalled)
+  if (!t.streaming || !t.loaded) return;
   // Where the picture is drawn inside the panel (object-fit: contain).
-  const iw = meta.width, ih = meta.height;
+  const iw = (meta && meta.width) || t.img.naturalWidth, ih = (meta && meta.height) || t.img.naturalHeight;
+  if (!iw || !ih) return;
   const scale = Math.min(box.width / iw, box.height / ih);
   const dw = iw * scale, dh = ih * scale, ox = (box.width - dw) / 2, oy = (box.height - dh) / 2;
   ctx.scale(dpr, dpr);
+  if ((t.cfg.role === "entry" || t.cfg.role === "exit") && t.cfg.line) {
+    drawCountLine(ctx, t.cfg.line, t.cfg.in_side, t.cfg.role, { x: ox, y: oy, w: dw, h: dh }, false);
+  }
+  if (!meta || !$("show-boxes").checked) return;
+  if (Date.now() / 1000 - meta.rx > 2.5) return;  // stale: no fresh boxes (camera stalled)
   ctx.font = "600 12px ui-monospace, Consolas, monospace"; ctx.textBaseline = "top";
   for (const p of meta.people) {
     const [x1, y1, x2, y2] = p.box;
@@ -588,12 +746,16 @@ function connectCameras() {
     const m = JSON.parse(e.data);
     if (m.type === "state") {
       setProcessor(m.processor_online);
+      // Live data is always the running event's; ignore it while showing another event.
+      if (!viewingRunning()) { cam.live = {}; cam.dets = {}; cam.events = []; renderEventActivity(); return; }
       cam.live = m.cameras || {}; cam.dets = m.detections || {};
       for (const d of Object.values(cam.dets)) d.rx = Date.now() / 1000;
       cam.events = []; $("activity-list").innerHTML = ""; $("event-activity").innerHTML = "";
       for (const ev of m.events || []) addActivity(ev);
       Object.keys(cam.tiles).forEach((id) => { updateTile(id); if (cam.processorOnline && !cam.tiles[id].streaming) startStream(id); });
+      renderEventStatus();
     } else if (m.type === "update") {
+      if (!viewingRunning()) return;
       Object.assign(cam.live, m.cameras || {});
       // Boxes are timed by when they arrived, so a PC clock difference
       // between this browser and the Headcounter computer doesn't matter.
@@ -622,40 +784,106 @@ window.addEventListener("hashchange", () => { if ($("page-cameras").hidden) stop
 /* ------------------------------------------------------ add / edit camera */
 const dlg = $("cam-dialog");
 const form = $("cam-form");
-const editor = { camId: null, zones: {}, line: null, in_side: "right", mode: null, points: [], deleteArmed: false };
+const editor = { camId: null, zones: {}, line: null, in_side: "right", mode: null, points: [], drag: null, deleteArmed: false };
+const DEFAULT_LINE = [[0.1, 0.6], [0.9, 0.6]];
+const countsRole = (role) => role === "entry" || role === "exit";
+const round4 = (v) => Math.round(Math.min(1, Math.max(0, v)) * 10000) / 10000;
+
+// The counting line, its two draggable ends, and which side is INSIDE.
+// in_side "right" = right of the direction a->b in image coordinates (y down),
+// the same rule the processor's LineCounter uses.
+function drawCountLine(ctx, line, inSide, role, r, handles) {
+  const P = (p) => [r.x + p[0] * r.w, r.y + p[1] * r.h];
+  const [a, b] = line.map(P);
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.strokeStyle = "rgba(0,0,0,.6)"; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
+  ctx.strokeStyle = "#f5b041"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
+  const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
+  const sgn = inSide === "left" ? -1 : 1;
+  const nx = (-dy / len) * sgn, ny = (dx / len) * sgn;  // unit normal pointing INSIDE
+  const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+  ctx.font = "700 12px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  const label = (text, x, y, color) => {
+    const w = ctx.measureText(text).width + 10;
+    ctx.fillStyle = "rgba(0,0,0,.7)"; ctx.fillRect(x - w / 2, y - 9, w, 18);
+    ctx.fillStyle = color; ctx.fillText(text, x, y);
+  };
+  label("INSIDE", mx + nx * 34, my + ny * 34, "#2ecc71");
+  label("OUTSIDE", mx - nx * 34, my - ny * 34, "#ff6b6b");
+  // Arrow: the direction that is counted on this camera.
+  const dir = role === "exit" ? -1 : 1;
+  const sx = mx - nx * 16 * dir, sy = my - ny * 16 * dir, ex = mx + nx * 16 * dir, ey = my + ny * 16 * dir;
+  ctx.strokeStyle = "#fff"; ctx.fillStyle = "#fff"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+  const ang = Math.atan2(ey - sy, ex - sx);
+  ctx.beginPath(); ctx.moveTo(ex, ey);
+  ctx.lineTo(ex - 8 * Math.cos(ang - 0.5), ey - 8 * Math.sin(ang - 0.5));
+  ctx.lineTo(ex - 8 * Math.cos(ang + 0.5), ey - 8 * Math.sin(ang + 0.5)); ctx.closePath(); ctx.fill();
+  if (handles) {
+    for (const [x, y] of [a, b]) {
+      ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2);
+      ctx.fillStyle = "#fff"; ctx.fill(); ctx.strokeStyle = "#f5b041"; ctx.lineWidth = 3; ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
 
 function openCameraDialog(id) {
   const c = id ? cam.configs.find((x) => x.id === id) : null;
+  if (!evs.current) { location.hash = "events"; return; }
   editor.camId = id; editor.zones = c ? JSON.parse(JSON.stringify(c.zones || {})) : {};
-  editor.line = c && c.line ? c.line : null; editor.in_side = c ? c.in_side : "right";
-  editor.mode = null; editor.points = []; editor.deleteArmed = false;
-  $("cam-dialog-title").textContent = c ? `Edit camera: ${c.name || c.id}` : "Add camera";
-  form.name.value = c ? c.name : ""; form.location.value = c ? c.location : "";
-  form.source.value = c ? c.source : ""; form.role.value = c ? c.role : "roaming";
+  editor.line = c && c.line ? c.line.map((p) => [...p]) : null; editor.in_side = c && c.in_side ? c.in_side : "right";
+  editor.mode = null; editor.points = []; editor.drag = null; editor.deleteArmed = false;
+  $("cam-dialog-title").textContent = c ? `Edit camera: ${c.name || c.id}` : `Add camera to “${evs.current.name}”`;
+  form.name.value = c ? c.name : ""; form.location.value = c ? c.location || "" : "";
+  form.source.value = c ? c.source : "";
+  form.role.value = c && ROLE_TEXT[c.role] ? c.role : c ? "monitoring" : "entry";
   form.detection_fps.value = c && c.detection_fps ? c.detection_fps : "";
   form.enabled.checked = c ? c.enabled : true; form.detection.checked = c ? c.detection : true;
   $("delete-camera").hidden = !c; $("delete-camera").textContent = "Remove camera";
   $("test-result").textContent = ""; $("form-error").textContent = "";
-  $("zone-img").removeAttribute("src");
-  $("draw-help").textContent = "Test the connection or open an existing camera to draw zones on its picture.";
-  setDrawMode(null); renderZoneList();
+  $("zone-img").removeAttribute("src"); $("zone-empty").hidden = false;
+  $("zone-empty").textContent = "Click “Test connection” to see the camera picture here.";
+  setDrawMode(null); roleChanged();
   dlg.showModal();
   if (c) {
-    $("zone-img").src = `/api/cameras/${encodeURIComponent(c.id)}/snapshot?t=${Date.now()}`;
-    $("draw-help").textContent = "Loading a picture from the camera…";
+    $("zone-empty").textContent = "Loading a picture from the camera…";
+    $("zone-img").src = q(`/api/cameras/${encodeURIComponent(c.id)}/snapshot`, `t=${Date.now()}`);
   }
   setTimeout(drawZones, 50);
 }
 $("add-camera").onclick = () => openCameraDialog(null);
 $("cancel-camera").onclick = () => dlg.close();
-$("zone-img").onload = () => { $("draw-help").textContent = "Draw zones (e.g. buffet) or the entry line on the picture."; drawZones(); };
-$("zone-img").onerror = () => { if ($("zone-img").getAttribute("src")) $("draw-help").textContent = "No picture from this camera right now. Test the connection to load one."; };
+$("zone-img").onload = () => { $("zone-empty").hidden = true; drawZones(); };
+$("zone-img").onerror = () => {
+  if ($("zone-img").getAttribute("src")) { $("zone-empty").hidden = false; $("zone-empty").textContent = "No picture from this camera right now. Check the link and click “Test connection”."; }
+};
+for (const r of form.querySelectorAll("input[name=role]")) r.addEventListener("change", roleChanged);
 
+function roleChanged() {
+  const role = form.role.value;
+  if (countsRole(role) && !editor.line) editor.line = DEFAULT_LINE.map((p) => [...p]);
+  $("draw-line").hidden = !countsRole(role); $("swap-side").hidden = !countsRole(role);
+  if (editor.mode === "line" && !countsRole(role)) setDrawMode(null);
+  updateLinePreview(); renderZoneList(); drawZones();
+}
+function updateLinePreview() {
+  const role = form.role.value;
+  $("line-preview").textContent = role === "entry"
+    ? "ENTRY: a confirmed person walking from OUTSIDE (red) across the yellow line to INSIDE (green) counts as one entry. Drag the round ends to move the line. Appearing in view, standing on the line or stepping back and forth is not counted again."
+    : role === "exit"
+      ? "EXIT: a confirmed person walking from INSIDE (green) across the yellow line to OUTSIDE (red) counts as one exit. Drag the round ends to move the line."
+      : "MONITORING: recognises guests (hall, buffet, stage) and never counts entries or exits. You can draw zones such as “buffet” to see how many different guests visited.";
+  $("draw-help").textContent = editor.mode ? $("draw-help").textContent
+    : countsRole(role) ? "Drag the line ends across the doorway, or click “Redraw line”. Use “Swap inside / outside” if the sides are the wrong way round."
+      : "";
+}
 $("test-btn").onclick = async () => {
   const btn = $("test-btn"); btn.disabled = true;
   $("test-result").textContent = "Connecting… (up to 15 seconds)";
   try {
-    const r = await api("/api/cameras/test", { method: "POST", body: JSON.stringify({ source: form.source.value, camera_id: editor.camId }) });
+    const r = await api(q("/api/cameras/test"), { method: "POST", body: JSON.stringify({ source: form.source.value, camera_id: editor.camId }) });
     if (r.ok) {
       $("test-result").textContent = `✓ Connected: ${r.width}×${r.height}, about ${r.fps} frames per second.`;
       $("zone-img").src = r.snapshot;
@@ -670,46 +898,73 @@ function setDrawMode(mode) {
   $("draw-zone").classList.toggle("primary", mode === "zone");
   $("draw-line").classList.toggle("primary", mode === "line");
   if (mode === "zone") $("draw-help").textContent = "Click the corners of the zone on the picture, then “Finish zone”.";
-  if (mode === "line") $("draw-help").textContent = "Click two points across the doorway, then click once on the INSIDE (venue) side.";
+  else if (mode === "line") $("draw-help").textContent = "Click the two ends of the line across the doorway.";
+  else updateLinePreview();
   drawZones();
 }
 $("draw-zone").onclick = () => setDrawMode(editor.mode === "zone" ? null : "zone");
 $("draw-line").onclick = () => setDrawMode(editor.mode === "line" ? null : "line");
+$("swap-side").onclick = () => { editor.in_side = editor.in_side === "right" ? "left" : "right"; drawZones(); };
 $("finish-zone").onclick = () => {
   if (editor.points.length < 3) { $("draw-help").textContent = "A zone needs at least 3 corners."; return; }
-  let name = (prompt("Zone name (e.g. buffet, stage, entrance)") || "").trim();
+  const name = (prompt("Zone name (e.g. buffet, stage, dance floor)") || "").trim();
   if (!name) return;
   editor.zones[name] = editor.points.map((p) => [round4(p[0]), round4(p[1])]);
   setDrawMode(null); renderZoneList();
 };
-const round4 = (v) => Math.round(Math.min(1, Math.max(0, v)) * 10000) / 10000;
 
 function imageRect(canvasBox, img) {
   const iw = img.naturalWidth || 16, ih = img.naturalHeight || 9;
   const s = Math.min(canvasBox.width / iw, canvasBox.height / ih);
   return { x: (canvasBox.width - iw * s) / 2, y: (canvasBox.height - ih * s) / 2, w: iw * s, h: ih * s };
 }
-$("zone-canvas").addEventListener("click", (e) => {
-  if (!editor.mode || !$("zone-img").naturalWidth) return;
-  const box = e.target.getBoundingClientRect(); const r = imageRect(box, $("zone-img"));
-  const p = [(e.clientX - box.left - r.x) / r.w, (e.clientY - box.top - r.y) / r.h];
-  if (p[0] < 0 || p[0] > 1 || p[1] < 0 || p[1] > 1) return;
-  editor.points.push(p);
-  if (editor.mode === "line" && editor.points.length === 3) {
-    const [a, b, inside] = editor.points;
-    const cross = (b[0] - a[0]) * (inside[1] - a[1]) - (b[1] - a[1]) * (inside[0] - a[0]);
-    editor.line = [[round4(a[0]), round4(a[1])], [round4(b[0]), round4(b[1])]];
-    editor.in_side = cross > 0 ? "right" : "left";
-    form.role.value = "gate";
-    setDrawMode(null); renderZoneList();
-    $("draw-help").textContent = "Entry line set. People crossing towards the green side count as entering.";
+const zcv = $("zone-canvas");
+function canvasHit(e) {
+  const box = zcv.getBoundingClientRect(); const r = imageRect(box, $("zone-img"));
+  const px = [e.clientX - box.left, e.clientY - box.top];
+  const p = [(px[0] - r.x) / r.w, (px[1] - r.y) / r.h];
+  return { p, px, r, inside: p[0] >= 0 && p[0] <= 1 && p[1] >= 0 && p[1] <= 1 };
+}
+function endpointAt(hit) {
+  if (!editor.line || !countsRole(form.role.value)) return -1;
+  return editor.line.findIndex((q2) => Math.hypot(hit.r.x + q2[0] * hit.r.w - hit.px[0], hit.r.y + q2[1] * hit.r.h - hit.px[1]) <= 14);
+}
+zcv.addEventListener("pointerdown", (e) => {
+  const hit = canvasHit(e);
+  if (!editor.mode) {
+    const i = endpointAt(hit);
+    if (i >= 0) { editor.drag = i; zcv.setPointerCapture(e.pointerId); zcv.style.cursor = "grabbing"; e.preventDefault(); }
+    return;
+  }
+  if (!hit.inside) return;
+  editor.points.push(hit.p);
+  if (editor.mode === "line" && editor.points.length === 2) {
+    const [a, b] = editor.points;
+    if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.05) {
+      editor.points = [b]; $("draw-help").textContent = "Those points are too close. Click the other end further away.";
+    } else {
+      editor.line = [[round4(a[0]), round4(a[1])], [round4(b[0]), round4(b[1])]];
+      setDrawMode(null);
+    }
   }
   drawZones();
 });
+zcv.addEventListener("pointermove", (e) => {
+  const hit = canvasHit(e);
+  if (editor.drag !== null) {
+    editor.line[editor.drag] = [round4(hit.p[0]), round4(hit.p[1])];
+    drawZones(); return;
+  }
+  zcv.style.cursor = editor.mode ? "crosshair" : endpointAt(hit) >= 0 ? "grab" : "default";
+});
+const endDrag = () => { if (editor.drag !== null) { editor.drag = null; zcv.style.cursor = "grab"; drawZones(); } };
+zcv.addEventListener("pointerup", endDrag);
+zcv.addEventListener("pointercancel", endDrag);
+
 function drawZones() {
-  const cv = $("zone-canvas"); const box = cv.getBoundingClientRect(); if (!box.width) return;
-  cv.width = box.width * devicePixelRatio; cv.height = box.height * devicePixelRatio;
-  const ctx = cv.getContext("2d"); ctx.scale(devicePixelRatio, devicePixelRatio);
+  const box = zcv.getBoundingClientRect(); if (!box.width) return;
+  zcv.width = box.width * devicePixelRatio; zcv.height = box.height * devicePixelRatio;
+  const ctx = zcv.getContext("2d"); ctx.scale(devicePixelRatio, devicePixelRatio);
   const r = imageRect(box, $("zone-img"));
   const P = (p) => [r.x + p[0] * r.w, r.y + p[1] * r.h];
   ctx.font = "600 13px system-ui"; ctx.lineWidth = 2;
@@ -718,20 +973,14 @@ function drawZones() {
     ctx.fillStyle = "rgba(20,184,166,.18)"; ctx.fill(); ctx.strokeStyle = "#14b8a6"; ctx.stroke();
     const [lx, ly] = P(poly[0]); ctx.fillStyle = "#14b8a6"; ctx.fillText(name, lx + 4, ly + 14);
   }
-  if (editor.line) {
-    const [a, b] = editor.line.map(P);
-    ctx.strokeStyle = "#f5b041"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
-    // Mark the inside side.
-    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2; const dx = b[0] - a[0], dy = b[1] - a[1];
-    const len = Math.hypot(dx, dy) || 1; const sign = editor.in_side === "right" ? 1 : -1;
-    const nx = (-dy / len) * sign * -1, ny = (dx / len) * sign;
-    ctx.fillStyle = "#2ecc71"; ctx.fillText("INSIDE ▸", mx + nx * 24 - 28, my + ny * 24);
+  if (editor.line && countsRole(form.role.value) && editor.mode !== "line") {
+    drawCountLine(ctx, editor.line, editor.in_side, form.role.value, r, true);
   }
   if (editor.points.length) {
     ctx.strokeStyle = "#fff"; ctx.fillStyle = "#fff"; ctx.lineWidth = 2; ctx.beginPath();
     editor.points.forEach((p, i) => { const [x, y] = P(p); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
     ctx.stroke();
-    for (const p of editor.points) { const [x, y] = P(p); ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fill(); }
+    for (const p of editor.points) { const [x, y] = P(p); ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill(); }
   }
 }
 function renderZoneList() {
@@ -741,31 +990,33 @@ function renderZoneList() {
     x.onclick = () => { delete editor.zones[name]; renderZoneList(); drawZones(); };
     li.append(x); ul.append(li);
   }
-  if (editor.line) {
-    const li = el("li", null, "Entry line"); const x = el("button", null, "✕"); x.type = "button"; x.title = "Remove entry line";
-    x.onclick = () => { editor.line = null; form.role.value = "roaming"; renderZoneList(); drawZones(); };
-    li.append(x); ul.append(li);
-  }
 }
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const btn = $("save-camera");
+  if (btn.disabled) return;
   $("form-error").textContent = "";
+  const role = form.role.value;
   const body = {
     name: form.name.value.trim(), location: form.location.value.trim(), source: form.source.value.trim(),
-    role: form.role.value, enabled: form.enabled.checked, detection: form.detection.checked,
+    role, enabled: form.enabled.checked, detection: form.detection.checked,
     detection_fps: form.detection_fps.value ? Number(form.detection_fps.value) : null,
-    zones: editor.zones, line: form.role.value === "gate" ? editor.line : null, in_side: editor.in_side,
+    zones: editor.zones, line: countsRole(role) ? editor.line : null, in_side: editor.in_side,
   };
+  if (!body.name) { $("form-error").textContent = "Enter a camera name."; return; }
+  if (!body.source) { $("form-error").textContent = "Enter the camera's RTSP link."; return; }
+  btn.disabled = true;
   try {
-    if (editor.camId) await api(`/api/cameras/${encodeURIComponent(editor.camId)}`, { method: "PUT", body: JSON.stringify(body) });
-    else await api("/api/cameras", { method: "POST", body: JSON.stringify(body) });
-    dlg.close(); await loadCameras();
+    if (editor.camId) await api(q(`/api/cameras/${encodeURIComponent(editor.camId)}`), { method: "PUT", body: JSON.stringify(body) });
+    else await api(q("/api/cameras"), { method: "POST", body: JSON.stringify(body) });
+    dlg.close(); await loadCameras(); loadEvents();
   } catch (err) { $("form-error").textContent = err.message; }
+  btn.disabled = false;
 });
 $("delete-camera").onclick = async () => {
   if (!editor.deleteArmed) { editor.deleteArmed = true; $("delete-camera").textContent = "Click again to remove"; return; }
-  try { await api(`/api/cameras/${encodeURIComponent(editor.camId)}`, { method: "DELETE" }); dlg.close(); await loadCameras(); }
+  try { await api(q(`/api/cameras/${encodeURIComponent(editor.camId)}`), { method: "DELETE" }); dlg.close(); await loadCameras(); loadEvents(); }
   catch (err) { $("form-error").textContent = err.message; }
 };
 
@@ -862,13 +1113,14 @@ onShow.analytics = loadAnalytics;
 
 /* ------------------------------------------------------------------- settings */
 const SETTING_LABELS = {
-  event_name: "Event name", event_slug: "Event ID (EVENT_SLUG)", device: "Graphics card (DEVICE)", yolo_model: "Person detector (YOLO_MODEL)",
+  event_name: "Event name", event_slug: "Event ID shown", device: "Graphics card (DEVICE)", yolo_model: "Person detector (YOLO_MODEL)",
   yolo_confidence: "Detection confidence (YOLO_CONFIDENCE)", detection_fps: "AI frames per second per camera (DETECTION_FPS)",
   stream_fps: "Live video FPS when AI is off (STREAM_FPS)", reid_matcher: "Person matching (no face recognition)",
   reid_match_threshold: "Same guest at similarity ≥ (REID_MATCH_THRESHOLD)", reid_new_threshold: "New guest below similarity (REID_NEW_THRESHOLD)",
   min_track_frames: "Frames before a person can be confirmed (MIN_TRACK_FRAMES)", min_track_seconds: "Seconds before a person can be confirmed (MIN_TRACK_SECONDS)",
   crossing_debounce_seconds: "Repeat crossings ignored within (s)", retention_days: "Keep photos for (days)", people_folder: "People folders",
   cameras_file: "Camera settings file", dashboard_user: "Dashboard user", redis: "Redis in use",
+  events_folder: "Events folder (one folder per event)", transition_seconds: "Camera-to-camera walk time allowed (TRANSITION_SECONDS)",
 };
 onShow.settings = async () => {
   try {
@@ -879,7 +1131,14 @@ onShow.settings = async () => {
 
 /* ---------------------------------------------------------------------- start */
 document.getElementById('js-warning')?.remove();
-pollLive(); connectLive(); loadZones(); setInterval(loadZones, 30000);
-onShow.event = async () => { pollLive(); loadZones(); if (!cam.configs.length) await loadCameras(); renderEventStatus(); renderEventActivity(); };
-connectCameras();  // processor status in the sidebar, live activity everywhere
-route();
+onShow.event = async () => { pollLive(); loadZones(); if (!cam.loadedOnce) await loadCameras(); renderEventStatus(); renderEventActivity(); };
+(async () => {
+  await loadEvents();
+  if (!EVENT && evs.current) EVENT = evs.current.slug;  // keep showing this event even if another starts
+  if (evs.loaded && !evs.list.length && !location.hash) history.replaceState(null, "", "#events");
+  pollLive(); connectLive(); loadZones(); setInterval(loadZones, 30000);
+  setInterval(loadEvents, 10000);
+  connectCameras();  // processor status in the sidebar, live activity everywhere
+  route();
+  if (!cam.loadedOnce) loadCameras();
+})();

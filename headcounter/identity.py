@@ -1,4 +1,4 @@
-"""Gives every confirmed guest one permanent, anonymous ID (000001, 000002 ...).
+"""Gives every confirmed guest one permanent, anonymous ID (GUEST_001, GUEST_002 ...).
 
 ONE REAL PERSON = ONE PERSON RECORD PER EVENT. Camera track numbers (from
 ByteTrack, one camera only) are temporary and are never used as person IDs.
@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Protocol
 
 import logging
+import re
 
 import numpy as np
 
@@ -51,7 +52,17 @@ def normalize(v: np.ndarray) -> np.ndarray:
 
 
 def format_person_id(seq: int) -> str:
-    return f"{seq:06d}"
+    """Permanent guest ID: GUEST_001, GUEST_002, ... (GUEST_1000 after 999)."""
+    return f"GUEST_{seq:03d}"
+
+
+def parse_person_id(text) -> str | None:
+    """What a person may type for a guest: "GUEST_012", "guest 12", "012", "12"
+    or an old "000012". Returns the canonical ID, or None."""
+    m = re.fullmatch(r"\s*(?:guest[_\s-]*)?0*(\d{1,9})\s*", str(text or ""), re.IGNORECASE)
+    if not m or int(m.group(1)) == 0:
+        return None
+    return format_person_id(int(m.group(1)))
 
 
 class IdentityStore(Protocol):
@@ -190,6 +201,8 @@ class IdentityResolver:
         continuity_distance: float = 0.15,
         track_timeout: float = 5.0,
         max_samples: int = 12,
+        transition_seconds: float = 180.0,
+        transition_band: float = 0.04,
     ):
         if new_threshold > match_threshold:
             raise ValueError("REID_NEW_THRESHOLD must not be above REID_MATCH_THRESHOLD")
@@ -204,6 +217,12 @@ class IdentityResolver:
         self.continuity_distance = continuity_distance
         self.track_timeout = track_timeout
         self.max_samples = max_samples
+        # Camera-transition evidence: a guest who just left one camera and
+        # turns up on another within `transition_seconds` may be accepted
+        # with a similarity up to `transition_band` below the match threshold.
+        self.transition_seconds = transition_seconds
+        self.transition_band = transition_band
+        self._person_last: dict[str, tuple[str, float]] = {}  # person -> (camera, last seen)
         self.gallery = Gallery()
         self._tracks: dict[tuple[str, int], TrackIdentity] = {}
         self._alias: dict[str, str] = {}
@@ -301,6 +320,7 @@ class IdentityResolver:
                 if tr.person_id is None:  # person was deleted on the People page
                     tr.state = "tentative"
                 else:
+                    self._person_last[tr.person_id] = (camera_id, now)
                     if appearance is not None and tr.person_id in self._persons:
                         self._remember(tr.person_id, normalize(appearance), tr.camera_id)
                     return tr.person_id
@@ -347,6 +367,19 @@ class IdentityResolver:
             for t in self._tracks.values()
             if t is not tr and t.camera_id == tr.camera_id and t.person_id and co_visible(t)
         }
+
+    def _plausible_transition(self, tr: TrackIdentity, pid: str, now: float) -> bool:
+        """`pid` was last seen on another camera a short while ago and is not
+        in view anywhere now: walking from one camera to the next."""
+        last = self._person_last.get(pid)
+        if last is None:
+            return False
+        cam, t = last
+        if cam == tr.camera_id or not (0 <= tr.first_seen - t <= self.transition_seconds):
+            return False
+        active = any(o.person_id == pid and o.state == "resolved" and now - o.last_seen < 1.0
+                     for o in self._tracks.values() if o is not tr)
+        return not active
 
     def _claimed_by_neighbour(self, tr: TrackIdentity, mine: str, other: str) -> bool:
         """Two look-alike people in the same frame (e.g. two dark suits), both
@@ -404,6 +437,10 @@ class IdentityResolver:
             return
 
         clear_winner = second is None or second < sim - self.ambiguity_margin
+        if (best is not None and clear_winner and self.match_threshold - self.transition_band <= sim < self.match_threshold
+                and self._plausible_transition(tr, best, now)):
+            self._resolve(tr, best, "matched", "appearance+transition", sim)
+            return
         if not clear_winner and best is not None and sim >= self.match_threshold:
             rest = [(p, v) for p, v in ranked[1:] if v >= sim - self.ambiguity_margin]
             if all(self._claimed_by_neighbour(tr, best, p) for p, _ in rest):
@@ -428,6 +465,7 @@ class IdentityResolver:
     def _resolve(self, tr: TrackIdentity, pid: str, result: str, method: str, sim: float | None) -> None:
         was_uncertain = tr.state == "uncertain"
         tr.person_id, tr.state, tr.method = pid, "resolved", method
+        self._person_last[pid] = (tr.camera_id, tr.last_seen)
         tr.similarity = None if sim is None else float(sim)
         tr.decision = {
             "result": result, "person_id": pid, "method": method,

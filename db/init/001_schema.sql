@@ -202,3 +202,67 @@ ALTER TABLE crossings ADD COLUMN IF NOT EXISTS track_ref BIGINT REFERENCES camer
 DO $$ BEGIN
   ALTER TABLE crossings ADD CONSTRAINT crossings_status_check CHECK (status IN ('confirmed', 'ignored', 'unresolved'));
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+
+-- ---------------------------------------------------------------------------
+-- Events, website camera setup and GUEST_001 IDs (safe to run again).
+-- ---------------------------------------------------------------------------
+
+-- Events are created on the website (name + host). Only one event runs at a
+-- time: the camera processor follows the running event.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS host TEXT NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'stopped';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+-- The website sends a random request id with "Create event": a double click
+-- or a network retry returns the same event instead of making a second one.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS request_id TEXT;
+-- Bumped on every camera change, so the processor reloads its cameras.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS cameras_version INTEGER NOT NULL DEFAULT 0;
+DO $$ BEGIN
+  ALTER TABLE events ADD CONSTRAINT events_status_check CHECK (status IN ('setup', 'running', 'stopped'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS events_request_id_key ON events (request_id) WHERE request_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS events_one_running ON events ((status)) WHERE status = 'running';
+
+-- Cameras are stored per event, with their link (passwords stay on this
+-- computer and are never returned to the browser), role and entry line.
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '';
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS line JSONB;
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS in_side TEXT NOT NULL DEFAULT 'right';
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS zones JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS detection BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS detection_fps REAL;
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS loop BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS realtime BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+-- Roles: entry, exit or monitoring (exactly one). Old gate -> entry,
+-- roaming -> monitoring.
+ALTER TABLE cameras DROP CONSTRAINT IF EXISTS cameras_role_check;
+UPDATE cameras SET role = 'entry' WHERE role = 'gate';
+UPDATE cameras SET role = 'monitoring' WHERE role = 'roaming';
+DO $$ BEGIN
+  ALTER TABLE cameras ADD CONSTRAINT cameras_role_check2 CHECK (role IN ('entry', 'exit', 'monitoring'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- Guest IDs 000001 become GUEST_001 (photos, sightings and embeddings follow
+-- through ON UPDATE CASCADE; the People folders are renamed on start).
+UPDATE crossings SET person_id = 'GUEST_' || lpad(ltrim(person_id, '0'), 3, '0') WHERE person_id ~ '^[0-9]{6}$';
+UPDATE detection_events SET person_id = 'GUEST_' || lpad(ltrim(person_id, '0'), 3, '0') WHERE person_id ~ '^[0-9]{6}$';
+UPDATE camera_tracks SET person_id = 'GUEST_' || lpad(ltrim(person_id, '0'), 3, '0') WHERE person_id ~ '^[0-9]{6}$';
+UPDATE identity_matches SET candidate_person = 'GUEST_' || lpad(ltrim(candidate_person, '0'), 3, '0') WHERE candidate_person ~ '^[0-9]{6}$';
+UPDATE identity_matches SET resolved_person = 'GUEST_' || lpad(ltrim(resolved_person, '0'), 3, '0') WHERE resolved_person ~ '^[0-9]{6}$';
+UPDATE persons SET merged_into = 'GUEST_' || lpad(ltrim(merged_into, '0'), 3, '0') WHERE merged_into ~ '^[0-9]{6}$';
+UPDATE persons SET id = 'GUEST_' || lpad(ltrim(id, '0'), 3, '0') WHERE id ~ '^[0-9]{6}$';
+
+-- Attendance ledger: one row per real crossing. The key makes processing the
+-- same crossing twice (a retry, a restart mid-write) a no-op.
+ALTER TABLE crossings ADD COLUMN IF NOT EXISTS dedupe_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS crossings_dedupe_key ON crossings (event_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+
+-- Identity states shown on the website: confirmed guests, unresolved
+-- observations (review queue) and rejected ones ("not a person").
+ALTER TABLE identity_matches ADD COLUMN IF NOT EXISTS observation_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS identity_matches_observation_key ON identity_matches (event_id, observation_key) WHERE observation_key IS NOT NULL;

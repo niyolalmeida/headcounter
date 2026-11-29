@@ -1,7 +1,7 @@
 """Keeps the single best photo of each person from each camera.
 
 Layout on disk (see storage.py):
-    <EVENTS_ROOT>/<event>/People/000001/person_000001_<camera>.jpg
+    <EVENTS_ROOT>/<event>/People/GUEST_001/photos/GUEST_001_<camera>.jpg
 
 * One folder per confirmed person, holding only that person's photos.
 * One photo per camera. A newer crop replaces it only if it scores higher

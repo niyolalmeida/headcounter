@@ -2,19 +2,29 @@
 # Put your recordings in the videos/ folder (next to this config folder).
 # Remove the "hall" entry if you only have one video.
 #
-# The gate line runs across the frame at 60% of the height. People walking
+# The entry line runs across the frame at 60% of the height. People walking
 # DOWN the picture (towards the camera) across it count as entering.
 cameras:
   - id: entrance
     name: Entrance (recorded)
     source: videos/entrance.mp4
-    role: gate
+    role: entry
     line: [[0.0, 0.60], [1.0, 0.60]]
     in_side: right
     realtime: false   # process every frame, even on a slow computer
 
+  # To count people walking back OUT through the same door too, uncomment
+  # this: the same video again as an EXIT camera (one person, one guest ID).
+  # - id: entrance-exit
+  #   name: Entrance exits (recorded)
+  #   source: videos/entrance.mp4
+  #   role: exit
+  #   line: [[0.0, 0.60], [1.0, 0.60]]
+  #   in_side: right
+  #   realtime: false
+
   - id: hall
     name: Hall (recorded)
     source: videos/hall.mp4
-    role: roaming
+    role: monitoring
     realtime: false

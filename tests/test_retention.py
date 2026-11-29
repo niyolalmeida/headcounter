@@ -12,10 +12,10 @@ def _age(path, days):
 
 def test_sweep_removes_only_old_person_folders(tmp_path):
     disk = EventStorage(tmp_path, "ev")
-    for pid in ("000001", "000002"):
+    for pid in ("GUEST_001", "GUEST_002"):
         disk.ensure_person(pid)
         disk.photo_path(pid, "cam1").write_bytes(b"x")
-    _age(disk.photo_path("000001", "cam1"), 30)
+    _age(disk.photo_path("GUEST_001", "cam1"), 30)
     review = disk.review_path(1)
     review.parent.mkdir(parents=True)
     review.write_bytes(b"x")
@@ -23,9 +23,9 @@ def test_sweep_removes_only_old_person_folders(tmp_path):
 
     cutoff = time.time() - 21 * 86400
     assert sweep_events(tmp_path, cutoff, dry_run=True) == 1
-    assert disk.person_dir("000001").exists()
+    assert disk.person_dir("GUEST_001").exists()
     assert sweep_events(tmp_path, cutoff) == 1
-    assert not disk.person_dir("000001").exists() and disk.person_dir("000002").exists()
+    assert not disk.person_dir("GUEST_001").exists() and disk.person_dir("GUEST_002").exists()
     assert not review.exists()
 
 

@@ -25,6 +25,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from .config import Settings
+from .identity import parse_person_id
 from .storage import PERSON_ID_RE, EventStorage, events_root
 
 log = logging.getLogger(__name__)
@@ -36,11 +37,12 @@ SORTS = {
 }
 
 
-def build_people_router(settings: Settings, require_login, db_func, event_id_func) -> APIRouter:
+def build_people_router(settings: Settings, require_login, db_func, event_id_func, default_event=None) -> APIRouter:
+    default_event = default_event or (lambda: settings.event_slug)
     router = APIRouter()
 
     def ctx(event: str | None):
-        slug = event or settings.event_slug
+        slug = event or default_event()
         eid = event_id_func(slug)
         return slug, eid, EventStorage(events_root(settings), slug)
 
@@ -52,6 +54,10 @@ def build_people_router(settings: Settings, require_login, db_func, event_id_fun
     def photo_url(slug: str, pid: str, path: str) -> str:
         return f"/api/people/{pid}/files/{Path(path).name}?event={slug}"
 
+    def event_name(slug: str) -> str:
+        row = db_func().execute("SELECT name FROM events WHERE slug = %s", (slug,), fetch="one")
+        return row[0] if row else slug
+
     def refresh_metadata(slug: str, eid: int, store: EventStorage, pids: list[str]) -> None:
         from .db import person_details
         from .pipeline import metadata_document
@@ -59,7 +65,7 @@ def build_people_router(settings: Settings, require_login, db_func, event_id_fun
         for pid, info in person_details(db_func(), eid, pids).items():
             try:
                 store.ensure_person(pid)
-                store.write_metadata(pid, metadata_document(info, slug, settings.event_name if slug == settings.event_slug else slug))
+                store.write_metadata(pid, metadata_document(info, slug, event_name(slug)))
             except OSError as exc:
                 log.warning("metadata for %s not written: %s", pid, exc)
 
@@ -95,10 +101,12 @@ def build_people_router(settings: Settings, require_login, db_func, event_id_fun
         direction = "DESC" if order == "desc" else "ASC"
         params: list = [eid]
         where = "p.event_id = %s AND p.merged_into IS NULL"
-        q = q.strip().lstrip("Pp-").lstrip("0") if q.strip() else ""
+        q = q.strip()
         if q:
-            if not q.isdigit():
+            pid = parse_person_id(q)
+            if pid is None:
                 return base
+            q = pid.split("_", 1)[1].lstrip("0")
             where += " AND p.seq::text LIKE %s"
             params.append(q + "%")
         rows = db_func().execute(
@@ -158,7 +166,7 @@ def build_people_router(settings: Settings, require_login, db_func, event_id_fun
     @router.get("/api/people/{pid}/files/{name}")
     def get_file(pid: str, name: str, event: str = Query(default=None), _: str = Depends(require_login)):
         check_pid(pid)
-        store = EventStorage(events_root(settings), event or settings.event_slug)
+        store = EventStorage(events_root(settings), event or default_event())
         path = store.file_path(pid, name)
         if path is None or path.suffix.lower() not in (".jpg", ".json"):
             raise HTTPException(status_code=404)
@@ -201,7 +209,7 @@ def build_people_router(settings: Settings, require_login, db_func, event_id_fun
     def merge(pid: str, data: dict = Body(...), event: str = Query(default=None), _: str = Depends(require_login)):
         """`pid` is the same guest as data["into"]: keep the lower number."""
         check_pid(pid)
-        other = check_pid(str(data.get("into", "")).strip().zfill(6))
+        other = check_pid(parse_person_id(data.get("into")) or "")
         if other == pid:
             raise HTTPException(status_code=400, detail="choose a different person")
         slug, eid, store = ctx(event)
@@ -297,7 +305,7 @@ def build_people_router(settings: Settings, require_login, db_func, event_id_fun
             return {"ok": True}
 
         if action == "same":
-            pid = str(data.get("person_id") or candidate or "").strip().zfill(6)
+            pid = parse_person_id(data.get("person_id") or candidate) or ""
             check_pid(pid)
             target = db.execute("SELECT coalesce(merged_into, id) FROM persons WHERE event_id = %s AND id = %s", (eid, pid), fetch="one")
             if not target:

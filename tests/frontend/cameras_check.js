@@ -52,7 +52,14 @@ const check = (ok, what, extra = "") => {
     });
   });
 
+  // Cameras belong to an event: make a test event if there is none yet.
   await page.goto(`${URL}/#cameras`);
+  const hasEvent = await page.evaluate(async () => (await (await fetch("/api/event-registry")).json()).events.length > 0);
+  if (!hasEvent) {
+    await page.evaluate(() => fetch("/api/event-registry", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Camera check", host: "Test", request_id: "cameras-check" }) }));
+    await page.goto(`${URL}/#cameras`);
+  }
   await page.waitForSelector("#page-cameras:not([hidden])");
   await page.waitForTimeout(1000);
   const initial = await page.evaluate(() => cam.configs.length);

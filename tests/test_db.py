@@ -49,7 +49,7 @@ def test_person_ids_survive_restart(store):
     r = resolver(store)
     a = walk(r, "entrance", 1, 1000.0, unit(1))
     b = walk(r, "entrance", 2, 1000.0, unit(3), visible={1, 2})
-    assert (a, b) == ("000001", "000002")
+    assert (a, b) == ("GUEST_001", "GUEST_002")
     store.add_crossing("entrance", a, "in", 1000.0)
     store.add_crossing("entrance", b, "in", 1001.0)
     store.add_crossing("entrance", b, "out", 1002.0)
@@ -61,8 +61,8 @@ def test_person_ids_survive_restart(store):
     store2.embedding_model = "osnet"
     r2 = resolver(store2)
     assert r2.unique_count == 2
-    assert walk(r2, "hall", 9, 2000.0, unit(1), seed=3) == "000001"
-    assert walk(r2, "hall", 10, 2000.0, unit(99), seed=4, visible={9, 10}) == "000003"
+    assert walk(r2, "hall", 9, 2000.0, unit(1), seed=3) == "GUEST_001"
+    assert walk(r2, "hall", 10, 2000.0, unit(99), seed=4, visible={9, 10}) == "GUEST_003"
     assert store2.last_counts() == (2, 1)  # unresolved and ignored crossings are not counted
 
 
@@ -85,7 +85,7 @@ def test_numbering_is_safe_with_many_writers(store):
     for t in threads:
         t.join()
     assert not errors
-    assert sorted(ids) == [f"{n:06d}" for n in range(1, 51)]
+    assert sorted(ids) == [f"GUEST_{n:03d}" for n in range(1, 51)]
 
 
 def test_embeddings_of_another_matcher_are_not_loaded(store):
@@ -159,14 +159,42 @@ def test_old_ids_and_photo_folders_are_upgraded(store, tmp_path):
     old.write_bytes(b"\xff\xd8old")
     store.upsert_photo("P-0007", "gate", str(old), 0.5, 10, 20)
     db.apply_schema()  # the upgrade runs again on start
-    assert db.execute("SELECT id FROM persons WHERE event_id = %s", (eid,), fetch="all") == [("000007",)]
+    assert db.execute("SELECT id FROM persons WHERE event_id = %s", (eid,), fetch="all") == [("GUEST_007",)]
     assert db.execute("SELECT count(*) FROM embeddings WHERE event_id = %s", (eid,), fetch="one") == (0,)  # face data gone
     events = tmp_path / "events"
     assert migrate_legacy_photos(db, events) >= 1  # (the shared test database may hold other events' rows)
-    new = events / store_slug(store) / "People" / "000007" / "person_000007_gate.jpg"
+    new = events / store_slug(store) / "People" / "GUEST_007" / "photos" / "GUEST_007_gate.jpg"
     assert new.read_bytes() == b"\xff\xd8old" and not old.exists()
     assert db.execute("SELECT path FROM photos WHERE event_id = %s", (eid,), fetch="one") == (str(new),)
     assert migrate_legacy_photos(db, events) == 0  # safe to repeat
+
+
+def test_000001_folders_become_guest_001(store, tmp_path):
+    """Data from the previous version (IDs 000001, files person_000001_cam.jpg)."""
+    from headcounter.storage import migrate_legacy_photos
+
+    db, eid, slug = store.db, store.event_id, store_slug(store)
+    db.execute("INSERT INTO persons (event_id, id, seq, first_seen, last_seen, first_camera, entries) "
+               "VALUES (%s, '000003', 3, now(), now(), 'gate', 1)", (eid,))
+    store.add_crossing("gate", "000003", "in", 5.0)
+    events = tmp_path / "events"
+    old_dir = events / slug / "People" / "000003"
+    old_dir.mkdir(parents=True)
+    (old_dir / "person_000003_gate.jpg").write_bytes(b"\xff\xd8v4")
+    (old_dir / "metadata.json").write_text('{"person_id": "000003"}')
+    store.upsert_photo("000003", "gate", str(old_dir / "person_000003_gate.jpg"), 0.5, 10, 20)
+    db.apply_schema()
+    assert db.execute("SELECT id, seq, entries FROM persons WHERE event_id = %s", (eid,), fetch="all") == [("GUEST_003", 3, 1)]
+    assert db.execute("SELECT person_id FROM crossings WHERE event_id = %s", (eid,), fetch="all") == [("GUEST_003",)]
+    migrate_legacy_photos(db, events)
+    new_dir = events / slug / "People" / "GUEST_003"
+    assert (new_dir / "photos" / "GUEST_003_gate.jpg").read_bytes() == b"\xff\xd8v4"
+    assert not old_dir.exists()
+    import json
+
+    meta = json.loads((new_dir / "metadata.json").read_text())
+    assert meta["person_id"] == "GUEST_003" and meta["confirmed_entries"] == 1
+    assert store.create_person("gate", 0.0) == "GUEST_004"  # numbering continues
 
 
 # -- dashboard: People page and review queue -------------------------------------------
@@ -209,7 +237,7 @@ def test_people_folders_list_open_search_sort(people, store):
     assert [p["person_id"] for p in c.get("/api/people?sort=id&order=desc").json()["people"]] == [d, b, a]
     assert [p["person_id"] for p in c.get("/api/people?q=2").json()["people"]] == [b]
     person = c.get(f"/api/people/{a}").json()
-    assert person["person_id"] == a and person["photos"][0]["file"] == f"person_{a}_gate.jpg"
+    assert person["person_id"] == a and person["photos"][0]["file"] == f"{a}_gate.jpg"
     img = c.get(person["photos"][0]["url"])
     assert img.status_code == 200 and img.content == b"\xff\xd8" + a.encode()
     assert c.get("/api/people/P-0001").status_code == 404
@@ -224,7 +252,7 @@ def test_delete_person_removes_row_and_folder(people, store):
     assert c.get("/api/people").json()["total"] == 0
     assert store.last_counts() == (0, 0)  # the entry is no longer a confirmed guest's
     # Numbers are never reused.
-    assert store.create_person("gate", 0.0) == "000002"
+    assert store.create_person("gate", 0.0) == "GUEST_002"
 
 
 def test_merge_keeps_lower_number_and_best_photo(people, store):
@@ -286,7 +314,7 @@ def test_detection_events_saved_and_listed(monkeypatch, tmp_path):
     store = PostgresStore(db, slug, "Test")
     svc = DetectionEventService(LiveHub(), store, {"gate": "Main gate"})
     svc.emit("track_created", "gate", track_id=3, confidence=0.91, at=1000.0)
-    svc.emit("guest_matched", "gate", track_id=3, person_id="000001", confidence=0.71,
+    svc.emit("guest_matched", "gate", track_id=3, person_id="GUEST_001", confidence=0.71,
              extra={"method": "appearance"}, at=1001.0)
 
     monkeypatch.setenv("DATABASE_URL", URL)
@@ -299,7 +327,7 @@ def test_detection_events_saved_and_listed(monkeypatch, tmp_path):
     c = TestClient(api.app)
     rows = c.get(f"/api/events?event={slug}", auth=("admin", "secret")).json()["events"]
     assert [r["type"] for r in rows] == ["guest_matched", "track_created"]  # newest first
-    assert rows[0]["person_id"] == "000001" and rows[0]["confidence"] == pytest.approx(0.71)
+    assert rows[0]["person_id"] == "GUEST_001" and rows[0]["confidence"] == pytest.approx(0.71)
     only = c.get(f"/api/events?event={slug}&type=track_created", auth=("admin", "secret")).json()["events"]
     assert len(only) == 1
 
@@ -332,8 +360,8 @@ def test_processor_end_to_end_with_postgres(store, tmp_path):
         p2.process("hall", frame_with([(box, 200)]), [Detection(1, box, 0.9)], now=500 + i * 0.2)
     p2.maybe_checkpoint(600, force=True)
     assert p2.snapshot()["unique_guests"] == 1
-    assert sorted(f.name for f in disk.person_dir("000001").iterdir()) == [
-        "metadata.json", "person_000001_entrance.jpg", "person_000001_hall.jpg"]
+    assert sorted(f.name for f in disk.person_dir("GUEST_001").rglob("*") if f.is_file()) == [
+        "GUEST_001_entrance.jpg", "GUEST_001_hall.jpg", "metadata.json"]
     rows = store.db.execute("SELECT status FROM camera_tracks WHERE event_id = %s ORDER BY id", (store.event_id,), fetch="all")
     assert {r[0] for r in rows} <= {"new", "matched"}
     assert len(store.load_embeddings()) >= 1

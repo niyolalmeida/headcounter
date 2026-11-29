@@ -54,38 +54,38 @@ def test_prune_forgets_old_tracks():
 
 def test_person_book_counts_entries_per_person_with_debounce():
     b = PersonBook(debounce_seconds=20)
-    assert b.crossing("000001", "in", 0.0) == "confirmed"
+    assert b.crossing("GUEST_001", "in", 0.0) == "confirmed"
     # Same person, same way, a few seconds later (a second track of the same walk): ignored.
-    assert b.crossing("000001", "in", 5.0) == "ignored"
+    assert b.crossing("GUEST_001", "in", 5.0) == "ignored"
     assert (b.entries, b.inside) == (1, 1)
-    assert b.crossing("000001", "out", 60.0) == "confirmed"
-    assert b.inside == 0 and b.get("000001").status == "exited"
+    assert b.crossing("GUEST_001", "out", 60.0) == "confirmed"
+    assert b.inside == 0 and b.get("GUEST_001").status == "exited"
     # Comes back later: entry 2, still one person.
-    assert b.crossing("000001", "in", 300.0) == "confirmed"
+    assert b.crossing("GUEST_001", "in", 300.0) == "confirmed"
     assert (b.entries, b.exits, b.inside) == (2, 1, 1)
 
 
 def test_in_out_in_quickly_is_three_real_crossings():
     b = PersonBook(debounce_seconds=20)
-    assert [b.crossing("000003", d, t) for d, t in [("in", 0), ("out", 5), ("in", 10), ("in", 12)]] == [
+    assert [b.crossing("GUEST_003", d, t) for d, t in [("in", 0), ("out", 5), ("in", 10), ("in", 12)]] == [
         "confirmed", "confirmed", "confirmed", "ignored"]
     assert (b.entries, b.exits) == (2, 1)
 
 
 def test_seen_inside_marks_inside_but_not_right_after_leaving():
     b = PersonBook(debounce_seconds=20)
-    assert b.seen_inside("000002", 0.0) is True and b.inside == 1
-    b.crossing("000002", "out", 10.0)
-    assert b.seen_inside("000002", 15.0) is False  # hall camera still sees them leave
-    assert b.seen_inside("000002", 100.0) is True  # back inside without being seen at the gate
+    assert b.seen_inside("GUEST_002", 0.0) is True and b.inside == 1
+    b.crossing("GUEST_002", "out", 10.0)
+    assert b.seen_inside("GUEST_002", 15.0) is False  # hall camera still sees them leave
+    assert b.seen_inside("GUEST_002", 100.0) is True  # back inside without being seen at the gate
 
 
 def test_person_book_restore_and_merge():
     b = PersonBook()
-    b.restore([("000001", "inside", 1, 0), ("000002", "exited", 1, 1)])
+    b.restore([("GUEST_001", "inside", 1, 0), ("GUEST_002", "exited", 1, 1)])
     assert (b.inside, b.entries, b.exits) == (1, 2, 1)
-    b.merge("000002", "000001")
-    assert (b.entries, b.exits) == (2, 1) and "000002" not in b.people
+    b.merge("GUEST_002", "GUEST_001")
+    assert (b.entries, b.exits) == (2, 1) and "GUEST_002" not in b.people
 
 
 

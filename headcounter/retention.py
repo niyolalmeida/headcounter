@@ -26,7 +26,7 @@ def _old_dirs(parent: Path, cutoff: float):
     for d in parent.iterdir():
         if not d.is_dir():
             continue
-        files = list(d.glob("*"))
+        files = [f for f in d.rglob("*") if f.is_file()]
         newest = max((f.stat().st_mtime for f in files), default=d.stat().st_mtime)
         if newest < cutoff:
             yield d

@@ -13,14 +13,14 @@ def client(tmp_path, monkeypatch):
     import headcounter.api as api
 
     importlib.reload(api)
-    folder = tmp_path / "events" / "ev" / "People" / "000001"
+    folder = tmp_path / "events" / "ev" / "People" / "GUEST_001"
     folder.mkdir(parents=True)
-    (folder / "person_000001_cam1.jpg").write_bytes(b"\xff\xd8jpg")
+    (folder / "GUEST_001_cam1.jpg").write_bytes(b"\xff\xd8jpg")
     (tmp_path / "secret.jpg").write_bytes(b"\xff\xd8no")
     return TestClient(api.app)
 
 
-PHOTO = "/api/people/000001/files/person_000001_cam1.jpg?event=ev"
+PHOTO = "/api/people/GUEST_001/files/GUEST_001_cam1.jpg?event=ev"
 
 
 def test_health_is_public(client):
@@ -53,9 +53,9 @@ def test_person_photo_served_with_login(client):
 
 def test_photo_path_traversal_blocked(client):
     auth = ("admin", "secret")
-    assert client.get("/api/people/000001/files/..%2F..%2F..%2Fsecret.jpg", auth=auth).status_code == 404
+    assert client.get("/api/people/GUEST_001/files/..%2F..%2F..%2Fsecret.jpg", auth=auth).status_code == 404
     assert client.get("/api/people/..%2F..%2F/files/secret.jpg", auth=auth).status_code == 404
-    assert client.get("/api/people/000001/files/x.jpg?event=..%2F..", auth=auth).status_code == 404
+    assert client.get("/api/people/GUEST_001/files/x.jpg?event=..%2F..", auth=auth).status_code == 404
 
 
 def test_env_file_loader(tmp_path, monkeypatch):
