@@ -76,13 +76,20 @@ class IdentityStore(Protocol):
 
 
 class Gallery:
-    """In-memory vector index (fast enough for venue scale)."""
+    """In-memory vector index (fast enough for venue scale).
 
-    def __init__(self, max_per_person: int = 16, diversity: float = 0.95):
+    Each guest keeps several different views, and every camera that saw them
+    gets its own share (`per_camera`): the hall camera's view of a guest is
+    what the buffet camera's view is most like, so the views from the first
+    camera must never fill the whole allowance."""
+
+    def __init__(self, max_per_person: int = 48, diversity: float = 0.95, per_camera: int = 8):
         self.max_per_person = max_per_person
+        self.per_camera = per_camera
         self.diversity = diversity
         self._vecs: list[np.ndarray] = []
         self._owners: list[str] = []
+        self._cams: list[str] = []
         self._matrix: np.ndarray | None = None
 
     def __len__(self) -> int:
@@ -94,26 +101,40 @@ class Gallery:
     def has(self, person_id: str) -> bool:
         return person_id in self._owners
 
-    def add(self, person_id: str, vec: np.ndarray) -> bool:
-        """Add a vector unless it's a near-duplicate. Returns True if stored."""
+    def add(self, person_id: str, vec: np.ndarray, camera_id: str | None = None) -> bool:
+        """Add a vector unless it's a near-duplicate, or this person already
+        has enough views from this camera. Returns True if stored."""
         vec = normalize(vec)
+        cam = camera_id or ""
         if self._vecs and vec.shape != self._vecs[0].shape:
             # Made by a different matcher (e.g. OSNet installed mid-event):
             # vectors of two matchers can't be compared, so the newest wins.
             keep = [i for i, v in enumerate(self._vecs) if v.shape == vec.shape]
             self._vecs = [self._vecs[i] for i in keep]
             self._owners = [self._owners[i] for i in keep]
+            self._cams = [self._cams[i] for i in keep]
             self._matrix = None
-        own = [v for v, o in zip(self._vecs, self._owners) if o == person_id]
+        own = [(v, c) for v, o, c in zip(self._vecs, self._owners, self._cams) if o == person_id]
         if own:
-            if max(float(v @ vec) for v in own) >= self.diversity:
+            if max(float(v @ vec) for v, _ in own) >= self.diversity:
                 return False
             if len(own) >= self.max_per_person:
                 return False
+            if sum(1 for _, c in own if c == cam) >= self.per_camera:
+                return False
         self._vecs.append(vec)
         self._owners.append(person_id)
+        self._cams.append(cam)
         self._matrix = None
         return True
+
+    def cameras_of(self, person_id: str) -> dict[str, int]:
+        """How many views of this person each camera contributed."""
+        out: dict[str, int] = {}
+        for o, c in zip(self._owners, self._cams):
+            if o == person_id:
+                out[c] = out.get(c, 0) + 1
+        return out
 
     def relabel(self, source: str, target: str) -> None:
         self._owners = [target if o == source else o for o in self._owners]
@@ -122,6 +143,7 @@ class Gallery:
         keep = [i for i, o in enumerate(self._owners) if o != person_id]
         self._vecs = [self._vecs[i] for i in keep]
         self._owners = [self._owners[i] for i in keep]
+        self._cams = [self._cams[i] for i in keep]
         self._matrix = None
 
     def ranked(self, vec: np.ndarray, exclude: set[str] = frozenset()) -> list[tuple[str, float]]:
@@ -203,6 +225,7 @@ class IdentityResolver:
         max_samples: int = 12,
         transition_seconds: float = 180.0,
         transition_band: float = 0.04,
+        transit_fraction: float = 0.4,
     ):
         if new_threshold > match_threshold:
             raise ValueError("REID_NEW_THRESHOLD must not be above REID_MATCH_THRESHOLD")
@@ -217,11 +240,19 @@ class IdentityResolver:
         self.continuity_distance = continuity_distance
         self.track_timeout = track_timeout
         self.max_samples = max_samples
-        # Camera-transition evidence: a guest who just left one camera and
-        # turns up on another within `transition_seconds` may be accepted
-        # with a similarity up to `transition_band` below the match threshold.
+        # Venue layout: a guest who just left one camera and turns up on
+        # another within `transition_seconds` (walking time) is the first
+        # place to look. Among those guests "in transit", a clear best match
+        # is accepted down to `transit_floor`: `transit_fraction` of the way
+        # from the match threshold down to the new-guest threshold (0.78/0.62
+        # -> 0.716). Lower than that, a similar outfit on a different person
+        # could be merged, so it stays uncertain. The floor is never above the
+        # old `transition_band` rule (match threshold minus the band).
         self.transition_seconds = transition_seconds
         self.transition_band = transition_band
+        self.transit_floor = match_threshold - max(
+            transition_band, transit_fraction * (match_threshold - new_threshold))
+        self._roles: dict[str, str] = {}  # camera -> entry | exit | monitoring
         self._person_last: dict[str, tuple[str, float]] = {}  # person -> (camera, last seen)
         self.gallery = Gallery()
         self._tracks: dict[tuple[str, int], TrackIdentity] = {}
@@ -236,12 +267,14 @@ class IdentityResolver:
             self._alias[source] = target
         for pid in self.store.load_persons():
             self._persons.add(self.resolve_alias(pid))
-        for person_id, kind, vec in self.store.load_embeddings():
+        for row in self.store.load_embeddings():
+            person_id, kind, vec = row[:3]
+            camera_id = row[3] if len(row) > 3 else None
             if kind != BODY:
                 continue  # old face vectors are not used
             pid = self.resolve_alias(person_id)
             if pid in self._persons:
-                self.gallery.add(pid, vec)
+                self.gallery.add(pid, vec, camera_id)
 
     def resolve_alias(self, person_id: str) -> str:
         seen = set()
@@ -249,6 +282,13 @@ class IdentityResolver:
             seen.add(person_id)
             person_id = self._alias[person_id]
         return person_id
+
+    def set_camera_role(self, camera_id: str, role: str | None) -> None:
+        """Tell the resolver what each camera is for (venue layout)."""
+        if role is None:
+            self._roles.pop(camera_id, None)
+        else:
+            self._roles[camera_id] = role
 
     @property
     def unique_count(self) -> int:
@@ -278,10 +318,12 @@ class IdentityResolver:
                         if t.person_id == pid:
                             t.person_id, t.state = None, "tentative"
                 self._persons = (self._persons & active) | {p for p in active if p not in self._alias}
-            for pid, vec in embeddings:
+            for row in embeddings:
+                pid, vec = row[0], row[1]
+                camera_id = row[2] if len(row) > 2 else None
                 pid = self.resolve_alias(pid)
                 if pid in self._persons:
-                    self.gallery.add(pid, vec)
+                    self.gallery.add(pid, vec, camera_id)
 
     # -- main entry point ------------------------------------------------------
     def observe(
@@ -377,9 +419,25 @@ class IdentityResolver:
         cam, t = last
         if cam == tr.camera_id or not (0 <= tr.first_seen - t <= self.transition_seconds):
             return False
+        if not self._route_possible(cam, tr.camera_id):
+            return False
         active = any(o.person_id == pid and o.state == "resolved" and now - o.last_seen < 1.0
                      for o in self._tracks.values() if o is not tr)
         return not active
+
+    def _route_possible(self, from_cam: str, to_cam: str) -> bool:
+        """Can a guest walk from one camera's view to the other's? Everyone
+        inside came through an ENTRY camera, and an EXIT camera is the way out:
+        after it, the next camera a guest can appear on is an ENTRY camera."""
+        a, b = self._roles.get(from_cam), self._roles.get(to_cam)
+        if a == "exit" and b is not None and b != "entry":
+            return False
+        return True
+
+    def _in_transit(self, tr: TrackIdentity, now: float, busy: set[str]) -> set[str]:
+        """Guests who could be walking into this camera right now."""
+        return {pid for pid in self._person_last
+                if pid in self._persons and pid not in busy and self._plausible_transition(tr, pid, now)}
 
     def _claimed_by_neighbour(self, tr: TrackIdentity, mine: str, other: str) -> bool:
         """Two look-alike people in the same frame (e.g. two dark suits), both
@@ -437,10 +495,13 @@ class IdentityResolver:
             return
 
         clear_winner = second is None or second < sim - self.ambiguity_margin
-        if (best is not None and clear_winner and self.match_threshold - self.transition_band <= sim < self.match_threshold
-                and self._plausible_transition(tr, best, now)):
-            self._resolve(tr, best, "matched", "appearance+transition", sim)
-            return
+        if best is not None and sim < self.match_threshold:
+            # Not sure from appearance alone: look first at the guests who
+            # just walked out of another camera's view (venue layout).
+            pick = self._transit_match(tr, ranked, now, busy)
+            if pick is not None:
+                self._resolve(tr, pick[0], "matched", "appearance+transition", pick[1])
+                return
         if not clear_winner and best is not None and sim >= self.match_threshold:
             rest = [(p, v) for p, v in ranked[1:] if v >= sim - self.ambiguity_margin]
             if all(self._claimed_by_neighbour(tr, best, p) for p, _ in rest):
@@ -462,6 +523,31 @@ class IdentityResolver:
                 "similarity": round(sim, 3), "second_similarity": None if second is None else round(second, 3),
             }
 
+    def _transit_match(self, tr: TrackIdentity, ranked: list[tuple[str, float]], now: float,
+                       busy: set[str]) -> tuple[str, float] | None:
+        """The guest in transit this track clearly is, or None.
+
+        Accepted only when: the guest was last seen on another camera within
+        the walking time and isn't in view anywhere now, the route between the
+        two cameras is possible, the appearance is close (>= transit_floor),
+        it is clearly closer than every other guest
+        in transit, and no guest outside the transit group looks about as
+        close. Anything less stays uncertain (review, not counted)."""
+        transit = self._in_transit(tr, now, busy)
+        if not transit:
+            return None
+        inside = [(p, v) for p, v in ranked if p in transit]
+        if not inside:
+            return None
+        pid, sim = inside[0]
+        if sim < self.transit_floor:
+            return None
+        if len(inside) > 1 and inside[1][1] >= sim - self.ambiguity_margin:
+            return None
+        if any(v >= sim - self.ambiguity_margin for p, v in ranked if p not in transit):
+            return None
+        return pid, sim
+
     def _resolve(self, tr: TrackIdentity, pid: str, result: str, method: str, sim: float | None) -> None:
         was_uncertain = tr.state == "uncertain"
         tr.person_id, tr.state, tr.method = pid, "resolved", method
@@ -477,7 +563,7 @@ class IdentityResolver:
             self._remember(pid, s, tr.camera_id)
 
     def _remember(self, pid: str, vec: np.ndarray, camera_id: str) -> None:
-        if self.gallery.add(pid, vec):
+        if self.gallery.add(pid, vec, camera_id):
             self.store.add_embedding(pid, BODY, vec, camera_id)
 
 
@@ -497,7 +583,7 @@ class MemoryStore:
         return pid
 
     def add_embedding(self, person_id, kind, vector, camera_id) -> None:
-        self.embeddings.append((person_id, kind, np.asarray(vector)))
+        self.embeddings.append((person_id, kind, np.asarray(vector), camera_id))
 
     def merge_persons(self, source, target) -> None:
         self.merges.append((source, target))

@@ -340,6 +340,9 @@ def processor(tmp_path, cams=(ENTRY, EXIT, HALL), store=None, hub=None, look=Non
     s.checkpoint_seconds = 0
     s.crossing_confirm_frames = 2
     s.reid_match_threshold, s.reid_new_threshold = 0.78, 0.62
+    # The stand-in re-ID reads the exact drawn shade, so colour correction is
+    # tested on its own (test_colour.py and the colour tests below).
+    s.colour_correction = False
     store = store or DryRunStore()
     p = Processor(s, list(cams), store, tracker=None, outfit_embedder=look or Look(), hub=hub or LiveHub(),
                   storage=EventStorage(tmp_path / "events", "acc"))

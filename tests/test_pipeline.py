@@ -47,6 +47,9 @@ def settings(tmp_path):
     s.checkpoint_seconds = 0
     s.crossing_confirm_frames = 2
     s.reid_match_threshold, s.reid_new_threshold = 0.78, 0.62
+    # The stand-in re-ID reads the exact drawn shade, so colour correction is
+    # tested on its own (test_colour.py and the colour tests below).
+    s.colour_correction = False
     return s
 
 
@@ -92,6 +95,8 @@ def test_one_person_walking_through_is_one_guest_one_entry_one_folder(tmp_path):
     folders = sorted(d.name for d in storage.people_dir.iterdir())
     assert folders == ["GUEST_001"]
     files = sorted(str(f.relative_to(storage.people_dir / "GUEST_001")) for f in (storage.people_dir / "GUEST_001").rglob("*") if f.is_file())
+    # A 3-second walk getting closer and clearer: each better shot replaces the
+    # one from a moment ago, so one snapshot (more come when a guest stays longer).
     assert files == ["metadata.json", "photos/GUEST_001_entrance.jpg"]
     meta = json.loads((storage.people_dir / "GUEST_001" / "metadata.json").read_text())
     assert meta["person_id"] == "GUEST_001" and meta["status"] == "inside" and meta["confirmed_entries"] == 1
@@ -124,7 +129,7 @@ def test_same_person_on_another_camera_and_returning_keeps_the_id(tmp_path):
     assert snap["unique_guests"] == 1
     assert snap["total_in"] == 2  # two physical entries, one guest
     assert sorted(f.name for f in (storage.people_dir / "GUEST_001").rglob("*") if f.is_file()) == [
-        "GUEST_001_entrance.jpg", "GUEST_001_hall.jpg", "metadata.json"]
+        "GUEST_001_entrance.jpg", "GUEST_001_entrance_2.jpg", "GUEST_001_hall.jpg", "metadata.json"]  # one snapshot per walk-in
 
 
 def test_two_people_walking_in_together_are_two_guests(tmp_path):

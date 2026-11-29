@@ -78,6 +78,7 @@ def test_processor_reports_tracks_guests_and_lost_tracks(tmp_path):
     p = _processor(hub, tmp_path)
     img = np.full((720, 1280, 3), 50, np.uint8)
     img[100:500, 100:300] = 200
+    img[100:500:4, 100:300] = 120  # clothing texture: a flat block is too blurry to match on
     for t in range(3):
         p.process("cam1", img, [Detection(7, (100, 100, 300, 500), 0.93)], now=float(t))
     types = [e["type"] for e in hub.events]

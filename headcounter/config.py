@@ -101,12 +101,19 @@ class Settings:
     # A guest who left one camera may be recognised on the next camera with a
     # slightly lower similarity within this many seconds (camera-transition evidence).
     transition_seconds: float = field(default_factory=lambda: _env_float("TRANSITION_SECONDS", 180.0))
+    # Correct each camera's colour cast and brightness before comparing people.
+    colour_correction: bool = field(default_factory=lambda: _env("COLOUR_CORRECTION", "on").lower() not in ("0", "off", "false", "no"))
+    # Smallest person (pixels tall) used for matching; 0 = automatic (18% of the frame height, 48-96 px).
+    reid_min_height_px: int = field(default_factory=lambda: _env_int("REID_MIN_HEIGHT_PX", 0))
 
     # Older photo folder. People folders go in an "events" folder next to it
     # (or EVENTS_ROOT): <events>/<event>/People/GUEST_001/...
     photo_root: str = field(default_factory=lambda: _env("PHOTO_ROOT", "data/photos"))
     photo_min_height_px: int = field(default_factory=lambda: _env_int("PHOTO_MIN_HEIGHT_PX", 160))
     photo_replace_margin: float = field(default_factory=lambda: _env_float("PHOTO_REPLACE_MARGIN", 0.05))
+    # Snapshots kept per guest per camera (the best, taken at different moments).
+    photos_per_camera: int = field(default_factory=lambda: max(1, _env_int("PHOTOS_PER_CAMERA", 5)))
+    photo_min_gap_seconds: float = field(default_factory=lambda: _env_float("PHOTO_MIN_GAP_SECONDS", 2.0))
 
     retention_days: int = field(default_factory=lambda: _env_int("RETENTION_DAYS", 21))
     checkpoint_seconds: float = field(default_factory=lambda: _env_float("CHECKPOINT_SECONDS", 5))

@@ -17,18 +17,22 @@ from .config import CameraConfig, Settings, load_env_file
 from pathlib import Path
 
 from .counting import LineCounter, PersonBook, zone_for
+from .colour import CameraColour
 from .events import DetectionEventService, LiveHub
 from .identity import IdentityResolver, MemoryStore, normalize
 from .models import REID_DEFAULTS
-from .photos import BestShotKeeper, crop, overlap_fraction, write_jpeg_atomic
+from .photos import BestShotKeeper, crop, cut_off, overlap_fraction, sharpness, write_jpeg_atomic
 from .storage import EventStorage, events_root
 
 log = logging.getLogger("headcounter")
 
-OUTFIT_EVERY_N_FRAMES = 10  # appearance refresh once a track is confirmed
+OUTFIT_EVERY_N_FRAMES = 5   # appearance refresh once a track is confirmed (more views per camera)
 PHOTO_EVERY_N_FRAMES = 3    # photo check per confirmed person
-MIN_REID_HEIGHT_PX = 48     # smaller boxes give unreliable appearance vectors
-REID_MAX_OVERLAP = 0.30     # skip appearance samples when someone overlaps the person
+MIN_REID_HEIGHT_PX = 48     # never match on boxes smaller than this
+MAX_REID_HEIGHT_PX = 96     # automatic size rule: 18% of the frame height, between these two
+REID_MAX_OVERLAP = 0.15     # skip appearance samples when someone overlaps the person
+REID_MIN_CONFIDENCE = 0.45  # detector must be fairly sure it is a person
+REID_MIN_SHARPNESS = 10.0   # motion-blurred crops give misleading vectors
 META_SEEN_EVERY = 30.0      # seconds between metadata.json refreshes for "last seen" only
 QUEUE_GROUP_SECONDS = 900   # uncertain tracks this alike (same camera, same closest guest)
 QUEUE_GROUP_SIMILARITY = 0.95  # share one review item
@@ -61,8 +65,8 @@ class DryRunStore(MemoryStore):
         self.crossings: list[dict] = []
         self.matches: list[dict] = []
         self.tracks: dict[tuple, dict] = {}
-        self.photos: dict[tuple[str, str], str] = {}
-        self.photo_info: dict[tuple[str, str], dict] = {}
+        self.photos: dict[tuple[str, str, int], str] = {}   # (person, camera, snapshot) -> path
+        self.photo_info: dict[tuple[str, str, int], dict] = {}
         self.states: dict[str, tuple] = {}
         self.last_seen: dict[str, float] = {}
         self.cameras_seen: dict[str, set] = {}
@@ -87,9 +91,10 @@ class DryRunStore(MemoryStore):
                                "key": dedupe_key})
         return True
 
-    def upsert_photo(self, person_id, camera_id, path, score=None, width=None, height=None):
-        self.photos[(person_id, camera_id)] = path
-        self.photo_info[(person_id, camera_id)] = {"score": score, "width": width, "height": height, "updated_at": time.time()}
+    def upsert_photo(self, person_id, camera_id, path, score=None, width=None, height=None, slot=1):
+        self.photos[(person_id, camera_id, slot)] = path
+        self.photo_info[(person_id, camera_id, slot)] = {"score": score, "width": width, "height": height,
+                                                         "updated_at": time.time()}
 
     def update_person_state(self, person_id, status, entries, exits):
         self.states[person_id] = (status, entries, exits)
@@ -133,8 +138,9 @@ class DryRunStore(MemoryStore):
                 "person_id": pid, "number": int(pid.split("_")[-1]), "first_seen": first,
                 "last_seen": self.last_seen.get(pid, first), "first_camera": self.persons[pid]["camera"],
                 "status": status, "entries": entries, "exits": exits,
-                "photos": [{"camera": c, "path": p, **self.photo_info.get((q, c), {})}
-                           for (q, c), p in self.photos.items() if q == pid],
+                "photos": sorted(({"camera": c, "path": p, **self.photo_info.get((q, c, n), {})}
+                                  for (q, c, n), p in self.photos.items() if q == pid),
+                                 key=lambda ph: -(ph.get("score") or 0)),
                 "cameras": sorted(self.cameras_seen.get(pid, set()) | {self.persons[pid]["camera"]}),
                 "attendance": [{"camera": c["camera"], "direction": c["direction"], "at": c["at"]}
                                for c in self.crossings if c["person"] == pid and c["status"] == "confirmed"],
@@ -220,7 +226,9 @@ class Processor:
         )
         log.info("unique-person matching: %s, same guest >= %.2f, new guest < %.2f, in between = review",
                  kind, self.resolver.match_threshold, self.resolver.new_threshold)
-        self.photos = BestShotKeeper(self.storage, settings.photo_min_height_px, settings.photo_replace_margin)
+        self.photos = BestShotKeeper(self.storage, settings.photo_min_height_px, settings.photo_replace_margin,
+                                     per_camera=settings.photos_per_camera, min_gap_seconds=settings.photo_min_gap_seconds)
+        self.colour = CameraColour(settings.colour_correction)
         self.photos.load_scores(store.photo_scores())
         self.book = PersonBook(settings.crossing_debounce_seconds)
         self.book.restore(store.load_person_states())
@@ -250,6 +258,7 @@ class Processor:
 
     def add_camera(self, c: CameraConfig) -> None:
         self.cams[c.id] = _CamState(c, self._make_counter(c))
+        self.resolver.set_camera_role(c.id, c.role)
         self.camera_names[c.id] = c.name or c.id
         self.store.upsert_camera(c.id, c.name, c.role, c.source)
 
@@ -261,11 +270,15 @@ class Processor:
         old = st.cam
         st.cam = c
         self.camera_names[c.id] = c.name or c.id
+        self.resolver.set_camera_role(c.id, c.role)
+        if old.source != c.source:
+            self.colour.forget(c.id)  # another camera now: measure its colours again
         if (old.role, old.line, old.in_side) != (c.role, c.line, c.in_side):
             st.counter = self._make_counter(c)  # entries already counted are kept per person
 
     def remove_camera(self, camera_id: str) -> None:
         self.cams.pop(camera_id, None)
+        self.colour.forget(camera_id)
         self.hub.remove_camera(camera_id)
 
     # -- counts ------------------------------------------------------------------
@@ -330,6 +343,7 @@ class Processor:
         st.last_analysed_at = now
 
         h, w = image.shape[:2]
+        self.colour.observe(camera_id, image)
         boxes = [d.box for d in detections]
         visible = {d.track_id for d in detections}
         people = []
@@ -347,12 +361,12 @@ class Processor:
             # Appearance sample, only from a clean view of this one person.
             known = self.resolver.track(camera_id, d.track_id)
             confirmed = known is not None and known.state == "resolved"
-            clean = (d.box[3] - d.box[1]) >= MIN_REID_HEIGHT_PX and not any(overlap_fraction(d.box, o) > REID_MAX_OVERLAP for o in others)
             appearance = None
-            if clean and (not confirmed or st.frames % OUTFIT_EVERY_N_FRAMES == 0):
+            if (not confirmed or st.frames % OUTFIT_EVERY_N_FRAMES == 0) and self._clean_view(d, others, w, h):
                 person_crop = crop(image, d.box, pad=0.0)
-                if person_crop.size:
-                    appearance = self.outfit(person_crop)
+                if person_crop.size and sharpness(person_crop) >= REID_MIN_SHARPNESS:
+                    # Same outfit, same colours on every camera: correct this camera's colour cast first.
+                    appearance = self.outfit(self.colour.correct(camera_id, person_crop))
             pid = self.resolver.observe(camera_id, d.track_id, now, appearance=appearance, visible=visible, box=nbox)
 
             # Best photo: kept with the track until the person is confirmed.
@@ -361,7 +375,7 @@ class Processor:
                 if cand is not None and pid is None and cand[1] > td.best_score:
                     td.best_img, td.best_score = cand
                 elif cand is not None and pid is not None:
-                    self._save_photo(pid, camera_id, *cand)
+                    self._save_photo(pid, camera_id, *cand, now)
 
             dec = self.resolver.pop_decision(camera_id, d.track_id)
             if dec:
@@ -428,10 +442,25 @@ class Processor:
             "people": people,
         })
 
-    def _save_photo(self, pid: str, camera_id: str, img: np.ndarray, score: float) -> None:
-        res = self.photos.save(pid, camera_id, img, score)
+    def _clean_view(self, d, others, w: int, h: int) -> bool:
+        """Is this a good enough view of one whole person to compare
+        appearances? Big enough for this camera's resolution, not overlapped
+        by anyone, not cut off at the left/right/top, a confident detection,
+        and shaped like a person (not a wide blob of several people)."""
+        bw, bh = d.box[2] - d.box[0], d.box[3] - d.box[1]
+        need = self.s.reid_min_height_px or max(MIN_REID_HEIGHT_PX, min(MAX_REID_HEIGHT_PX, 0.18 * h))
+        if bh < need or bw > 1.2 * bh:
+            return False
+        if d.confidence is not None and d.confidence < REID_MIN_CONFIDENCE:
+            return False
+        if any(overlap_fraction(d.box, o) > REID_MAX_OVERLAP for o in others):
+            return False
+        return not cut_off(d.box, w, h)
+
+    def _save_photo(self, pid: str, camera_id: str, img: np.ndarray, score: float, now: float | None = None) -> None:
+        res = self.photos.save(pid, camera_id, img, score, now)
         if res:
-            self.store.upsert_photo(res.person_id, res.camera_id, res.path, res.score, res.width, res.height)
+            self.store.upsert_photo(res.person_id, res.camera_id, res.path, res.score, res.width, res.height, res.slot)
             self._dirty.add(pid)
             if self.exporter:
                 self.exporter.on_photo(res.person_id, res.camera_id, res.path, res.score)
@@ -489,7 +518,7 @@ class Processor:
                              detail=f"track #{d.track_id} is {pid} ({how})", extra=dec, at=now)
         self._dirty.add(pid)
         if td.best_img is not None:
-            self._save_photo(pid, camera_id, td.best_img, td.best_score)
+            self._save_photo(pid, camera_id, td.best_img, td.best_score, now)
             td.best_img, td.best_score = None, -1.0
         for direction, at, conf in td.pending_crossings:
             self._person_crossing(camera_id, d.track_id, pid, direction, at, td, conf)

@@ -72,9 +72,11 @@ class EventStorage:
     def photos_dir(self, person_id: str) -> Path:
         return self.person_dir(person_id) / "photos"
 
-    def photo_path(self, person_id: str, camera_id: str) -> Path:
-        """People/GUEST_001/photos/GUEST_001_<camera>.jpg: one per camera."""
-        return self.photos_dir(person_id) / f"{person_id}_{safe_name(camera_id)}.jpg"
+    def photo_path(self, person_id: str, camera_id: str, slot: int = 1) -> Path:
+        """People/GUEST_001/photos/GUEST_001_<camera>.jpg (snapshot 1), then
+        GUEST_001_<camera>_2.jpg, _3.jpg ... for the other snapshots."""
+        suffix = "" if slot <= 1 else f"_{int(slot)}"
+        return self.photos_dir(person_id) / f"{person_id}_{safe_name(camera_id)}{suffix}.jpg"
 
     def review_path(self, review_id: int) -> Path:
         return self.review_dir / f"review_{int(review_id)}.jpg"
@@ -122,8 +124,8 @@ class EventStorage:
     def remove_person(self, person_id: str) -> None:
         shutil.rmtree(self.person_dir(person_id), ignore_errors=True)
 
-    def move_photo(self, src: Path, person_id: str, camera_id: str) -> Path:
-        dest = self.photo_path(person_id, camera_id)
+    def move_photo(self, src: Path, person_id: str, camera_id: str, slot: int = 1) -> Path:
+        dest = self.photo_path(person_id, camera_id, slot)
         dest.parent.mkdir(parents=True, exist_ok=True)
         os.replace(src, dest)
         return dest
