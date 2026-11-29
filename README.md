@@ -93,8 +93,16 @@ means stricter (fewer wrong merges, more risk of double-counting).
 
 ## Hardware
 
-* A PC with an **NVIDIA GPU** (RTX 3060 12 GB handles about 4–6 cameras at
-  ~10 fps; RTX 4070/4080 for 8–16 cameras). CPU-only works for testing only.
+* A PC with a graphics card. Rough guide (estimates, check with your own
+  cameras):
+  * **NVIDIA** (fastest, `DEVICE=cuda:0`): RTX 3060 12 GB handles about 4–6
+    cameras at ~10 fps; RTX 4070/4080 for 8–16 cameras.
+  * **AMD Radeon / Intel Arc on Windows** (`DEVICE=directml`): the models run
+    through DirectML. An older card such as the **RX 570** suits about 2–4
+    cameras with the small `yolo11n` model; newer RX 6000/7000 cards handle
+    more.
+  * CPU only (`DEVICE=cpu`): fine for testing with a video, too slow for
+    several live cameras.
 * Windows 10/11, or Ubuntu 22.04/24.04.
 * A **UPS** powering the PC, the PoE switch for the cameras, and the router.
   Even 10–15 minutes of backup covers most cuts and lets the machine shut
@@ -106,9 +114,11 @@ means stricter (fewer wrong merges, more risk of double-counting).
 
 ## Install on Windows
 
-1. Install the NVIDIA driver from nvidia.com (skip on test PCs without one).
+1. Update the graphics driver (NVIDIA from nvidia.com, AMD from amd.com:
+   "AMD Software: Adrenalin Edition").
 2. Put the code in `C:\headcounter` (Code → Download ZIP on GitHub, or `git clone`).
-3. Double-click **`setup-windows.cmd`**. It installs Python 3.11 and
+3. Double-click **`setup-windows.cmd`**. It asks which graphics card to use
+   (NVIDIA, AMD/Intel, or CPU only, with yours detected as the default), installs Python 3.11 and
    PostgreSQL 16 (via winget), the Python packages and AI models, creates
    the database and `.env`, and registers scheduled tasks that start the
    app at boot and restart it if it stops. It prints the dashboard password.

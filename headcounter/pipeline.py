@@ -208,7 +208,7 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
     from .fotoowl import FotoOwlExporter
     from .ingest import CameraStream
     from .live import LivePublisher
-    from .models import FaceEmbedder, OutfitEmbedder, PersonTracker
+    from .models import FaceEmbedder, OutfitEmbedder, make_tracker
 
     cameras = load_cameras(settings.cameras_file)
     if dry_run:
@@ -220,7 +220,7 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
         db.apply_schema()
         store = PostgresStore(db, settings.event_slug, settings.event_name)
 
-    tracker = PersonTracker(settings.yolo_model, settings.device, settings.yolo_confidence)
+    tracker = make_tracker(settings.yolo_model, settings.device, settings.yolo_confidence)
     try:
         face = FaceEmbedder(settings.device, models_dir=settings.models_dir)
     except Exception as exc:  # noqa: BLE001

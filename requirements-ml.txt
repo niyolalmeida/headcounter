@@ -4,6 +4,11 @@
 ultralytics>=8.3
 lap>=0.5.12
 insightface>=0.7.3
+# NVIDIA: onnxruntime-gpu. AMD/Intel on Windows: onnxruntime-directml
+# (the Windows setup script picks the right one).
 onnxruntime-gpu>=1.17 ; platform_machine == "x86_64"
+supervision>=0.25,<0.27   # ByteTrack for the AMD/DirectML path
+onnx
+onnxslim
 # OSNet outfit re-ID. Optional: without it a colour-based fallback is used.
 torchreid @ git+https://github.com/KaiyangZhou/deep-person-reid.git

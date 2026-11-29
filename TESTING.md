@@ -9,10 +9,13 @@ Windows steps first. Ubuntu steps are at the end.
 1. Download the code: on https://github.com/niyolalmeida/headcounter click
    **Code → Download ZIP**, and unzip it to `C:\headcounter`.
    (Or with Git: `git clone https://github.com/niyolalmeida/headcounter.git C:\headcounter`.)
-2. If the PC has an NVIDIA graphics card, install the latest driver from
-   nvidia.com first.
+2. Update the graphics driver first: AMD cards (e.g. RX 570) from amd.com
+   ("AMD Software: Adrenalin Edition"), NVIDIA cards from nvidia.com.
 3. Open `C:\headcounter` and double-click **`setup-windows.cmd`**. Click
    **Yes** when Windows asks for permission.
+   It asks which graphics card to use: type **2** for AMD (RX 570) or **1**
+   for NVIDIA. Your card is detected and suggested, so you can usually just
+   press Enter.
    It installs Python, PostgreSQL and the AI models, and sets the app to
    start by itself when the PC boots. At the end it prints the **dashboard
    password**: write it down (it's also in `C:\headcounter\.env`).
@@ -31,6 +34,10 @@ hc check-camera "rtsp://USER:PASSWORD@CAMERA-IP:554/..."
 
 `OK: 1920x1080, about 15 frames per second` means it works, and
 `camera_check.jpg` in the folder shows what the camera sees.
+
+Tip for AMD cards like the RX 570: if the camera has a "sub-stream"
+(usually `.../102` instead of `.../101` on Hikvision, `subtype=1` on Dahua),
+use it. A smaller picture is plenty for counting and much lighter on the card.
 
 ### 4. Add the camera
 
@@ -108,6 +115,13 @@ hc stop        stop counting
 hc backup      back up the database now
 hc help        list all commands
 ```
+
+## Is the graphics card being used?
+
+`hc logs` shows `person detector running on DmlExecutionProvider` for AMD
+(or the camera FPS on the dashboard is close to the camera's own). If it
+says `CPUExecutionProvider`, update the AMD driver and run
+`setup-windows.cmd` again.
 
 ## If the counts are off
 

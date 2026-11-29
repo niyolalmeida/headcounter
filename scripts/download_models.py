@@ -20,6 +20,11 @@ print(f"YOLO: {s.yolo_model}")
 from ultralytics import YOLO  # noqa: E402
 
 YOLO(s.yolo_model)
+if s.device.startswith("directml"):
+    from headcounter.models import export_onnx  # noqa: E402
+
+    print("Exporting the detector to ONNX for AMD/Intel (DirectML)")
+    export_onnx(s.yolo_model)
 
 print("InsightFace buffalo_l")
 from insightface.app import FaceAnalysis  # noqa: E402

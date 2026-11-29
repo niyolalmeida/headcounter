@@ -76,17 +76,37 @@ Get-Service -Name "postgresql*" | Where-Object Status -ne Running | Start-Servic
 Step "Settings"
 $dataDir = Join-Path $App "data"
 New-Item -ItemType Directory -Force -Path "$dataDir\photos", "$dataDir\exports", "$dataDir\backups", "$dataDir\logs", "$App\videos" | Out-Null
-$hasGpu = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue)
+# --- Graphics card --------------------------------------------------------------
+$cards = (Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }) -join ", "
+$guess = if ($cards -match "NVIDIA") { "1" } elseif ($cards -match "AMD|Radeon|Intel\(R\) Arc") { "2" } else { "3" }
+Write-Host ""
+Write-Host "    Graphics card(s) found: $cards"
+Write-Host "    Which graphics card should the AI use?"
+Write-Host "      1 = NVIDIA (GeForce / RTX)       fastest"
+Write-Host "      2 = AMD Radeon or Intel Arc       uses DirectML (e.g. RX 570, RX 6600, RX 7600)"
+Write-Host "      3 = No graphics card / CPU only   for testing; slow with many cameras"
+$choice = Read-Host "    Type 1, 2 or 3 and press Enter [default $guess]"
+if ($choice -notin @("1", "2", "3")) { $choice = $guess }
+$gpuKind = @{ "1" = "nvidia"; "2" = "amd"; "3" = "cpu" }[$choice]
+if ($gpuKind -eq "nvidia" -and -not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) {
+    Write-Host "    NVIDIA driver not found. Install the latest driver from nvidia.com, then run setup again." -ForegroundColor Red
+    exit 1
+}
+$device = @{ "nvidia" = "cuda:0"; "amd" = "directml"; "cpu" = "cpu" }[$gpuKind]
+# Smaller, faster detector for AMD/CPU; the larger one for NVIDIA.
+$yolo = if ($gpuKind -eq "nvidia") { "yolo11s.pt" } else { "yolo11n.pt" }
+Write-Host "    Using: $gpuKind (DEVICE=$device, model $yolo)" -ForegroundColor Green
+
 if (-not (Test-Path $envFile)) {
     $dbPw = New-Secret 20
     $dashPw = New-Secret 10
-    $device = if ($hasGpu) { "cuda:0" } else { "cpu" }
     $text = Get-Content (Join-Path $App ".env.example") -Raw
     $text = $text -replace 'change-me-too', $dashPw
     $text = $text -replace 'change-me', $dbPw
     $text = $text -replace '@db:5432', '@localhost:5432'
     $text = $text -replace '(?m)^REDIS_URL=.*$', 'REDIS_URL='
     $text = $text -replace '(?m)^DEVICE=.*$', "DEVICE=$device"
+    $text = $text -replace '(?m)^YOLO_MODEL=.*$', "YOLO_MODEL=$yolo"
     $text = $text -replace '(?m)^PHOTO_ROOT=.*$', "PHOTO_ROOT=$dataDir\photos"
     $text = $text -replace '(?m)^FOTOOWL_EXPORT_DIR=.*$', "FOTOOWL_EXPORT_DIR=$dataDir\exports\fotoowl"
     $text = $text -replace '(?m)^OSNET_WEIGHTS=.*$', "OSNET_WEIGHTS=$App\models\osnet_x1_0_msmt17.pth"
@@ -94,8 +114,13 @@ if (-not (Test-Path $envFile)) {
     $text += "`r`nCAMERAS_FILE=$App\config\cameras.yaml`r`nBACKUP_DIR=$dataDir\backups`r`nPOSTGRES_ADMIN_PASSWORD=$pgAdminPw`r`n"
     Set-Content -Path $envFile -Value $text -Encoding UTF8
     Write-Host "    Dashboard login: admin / $dashPw   (saved in .env)" -ForegroundColor Yellow
-} elseif (-not (Select-String -Path $envFile -Pattern '^POSTGRES_ADMIN_PASSWORD=' -Quiet)) {
-    Add-Content -Path $envFile -Value "POSTGRES_ADMIN_PASSWORD=$pgAdminPw"
+} else {
+    # Re-running setup: apply the graphics card choice to the existing settings.
+    $text = Get-Content $envFile -Raw
+    $text = $text -replace '(?m)^DEVICE=.*$', "DEVICE=$device"
+    $text = $text -replace '(?m)^YOLO_MODEL=.*$', "YOLO_MODEL=$yolo"
+    if ($text -notmatch '(?m)^POSTGRES_ADMIN_PASSWORD=') { $text += "`r`nPOSTGRES_ADMIN_PASSWORD=$pgAdminPw`r`n" }
+    Set-Content -Path $envFile -Value $text -Encoding UTF8
 }
 # Only administrators and SYSTEM may read .env (it holds passwords).
 icacls $envFile /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" | Out-Null  # Administrators, SYSTEM
@@ -119,18 +144,27 @@ Step "Python packages (this can take 10-20 minutes)"
 $venvPy = Join-Path $App ".venv\Scripts\python.exe"
 if (-not (Test-Path $venvPy)) { & py -3.11 -m venv (Join-Path $App ".venv") }
 & $venvPy -m pip install --upgrade pip wheel
-if ($hasGpu) {
+if ($gpuKind -eq "nvidia") {
     & $venvPy -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 } else {
-    Write-Host "    No NVIDIA GPU found: installing the CPU version (fine for testing, slow for live events)." -ForegroundColor Yellow
+    # AMD/Intel: the heavy work runs through DirectML (ONNX Runtime), so the
+    # smaller CPU build of PyTorch is enough.
     & $venvPy -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 }
 & $venvPy -m pip install -r (Join-Path $App "requirements.txt")
-& $venvPy -m pip install "ultralytics>=8.3" "lap>=0.5.12"
+& $venvPy -m pip install "ultralytics>=8.3" "lap>=0.5.12" "supervision>=0.25,<0.27" onnx onnxslim
 if ($LASTEXITCODE -ne 0) { throw "Installing the person detector failed." }
 
 # Face recognition. insightface sometimes needs Microsoft's C++ build tools on Windows.
-$onnx = if ($hasGpu) { "onnxruntime-gpu" } else { "onnxruntime" }
+# Only one ONNX Runtime build may be installed at a time (fixed again at the end).
+$onnx = @{ "nvidia" = "onnxruntime-gpu"; "amd" = "onnxruntime-directml"; "cpu" = "onnxruntime" }[$gpuKind]
+function Use-OnlyOnnx {
+    foreach ($other in @("onnxruntime", "onnxruntime-gpu", "onnxruntime-directml") | Where-Object { $_ -ne $onnx }) {
+        try { $null = & $venvPy -m pip uninstall -y $other 2>&1 } catch { }
+    }
+    & $venvPy -m pip install --force-reinstall --no-deps $onnx
+}
+Use-OnlyOnnx
 & $venvPy -m pip install "insightface>=0.7.3" $onnx
 if ($LASTEXITCODE -ne 0) {
     Write-Host "    Installing C++ build tools needed by face recognition (large download)..." -ForegroundColor Yellow
@@ -152,6 +186,9 @@ if ($LASTEXITCODE -ne 0) { throw "Could not create the database tables." }
 Step "Downloading pretrained AI models"
 & $venvPy scripts\download_models.py
 if ($LASTEXITCODE -ne 0) { Write-Host "    Download failed; it will be retried when the app starts." -ForegroundColor Yellow }
+# Model export may have pulled in another ONNX Runtime build; keep only ours.
+Use-OnlyOnnx
+& $venvPy -c "import onnxruntime as o; print('    AI runs on:', ', '.join(o.get_available_providers()))"
 
 # --- Auto-start and restart (Windows Task Scheduler) -------------------------------
 Step "Start automatically at boot and after power cuts"
