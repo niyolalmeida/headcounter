@@ -9,6 +9,26 @@ from pathlib import Path
 import yaml
 
 
+def load_env_file(path: str | Path = ".env") -> None:
+    """Read KEY=VALUE lines from .env into the environment.
+
+    Lets every command run the same way on Windows and Linux without a
+    shell `source` step. Variables already set in the environment win.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return
+    for line in p.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
 def _env(name: str, default: str) -> str:
     return os.environ.get(name, default)
 
@@ -52,6 +72,9 @@ class Settings:
     yolo_model: str = field(default_factory=lambda: _env("YOLO_MODEL", "yolo11s.pt"))
     yolo_confidence: float = field(default_factory=lambda: _env_float("YOLO_CONFIDENCE", 0.45))
     osnet_weights: str = field(default_factory=lambda: _env("OSNET_WEIGHTS", ""))
+    # Where InsightFace keeps its face models (inside the app folder, so the
+    # background service and the setup user share one copy).
+    models_dir: str = field(default_factory=lambda: _env("MODELS_DIR", "models"))
 
     face_match_threshold: float = field(default_factory=lambda: _env_float("FACE_MATCH_THRESHOLD", 0.42))
     outfit_match_threshold: float = field(default_factory=lambda: _env_float("OUTFIT_MATCH_THRESHOLD", 0.80))

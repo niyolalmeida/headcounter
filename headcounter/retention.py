@@ -66,8 +66,9 @@ def purge_database(db, photo_root: str | Path, retention_days: int, dry_run: boo
 
 
 def main() -> None:
-    from .config import Settings
+    from .config import Settings, load_env_file
 
+    load_env_file()
     ap = argparse.ArgumentParser(description="Delete data older than the retention period")
     ap.add_argument("--dry-run", action="store_true", help="show what would be deleted")
     ap.add_argument("--no-db", action="store_true", help="only clean the photo folder")

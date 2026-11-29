@@ -31,11 +31,8 @@ class Database:
 
     def _connect(self):
         import psycopg
-        from pgvector.psycopg import register_vector
 
-        conn = psycopg.connect(self.url, autocommit=True)
-        register_vector(conn)
-        return conn
+        return psycopg.connect(self.url, autocommit=True)
 
     def execute(self, sql: str, params: Any = None, fetch: str | None = None):
         import psycopg
@@ -71,7 +68,6 @@ class Database:
     def apply_schema(self) -> None:
         import psycopg
 
-        # The vector extension must exist before register_vector() works.
         with psycopg.connect(self.url, autocommit=True) as conn:
             conn.execute(SCHEMA_FILE.read_text())
 
@@ -119,7 +115,7 @@ class PostgresStore:
     def add_embedding(self, person_id: str, kind: str, vector: np.ndarray, camera_id: str) -> None:
         self.db.execute(
             "INSERT INTO embeddings (event_id, person_id, kind, embedding, camera_id) VALUES (%s, %s, %s, %s, %s)",
-            (self.event_id, person_id, kind, np.asarray(vector, np.float32), camera_id),
+            (self.event_id, person_id, kind, [float(x) for x in np.asarray(vector, np.float32).ravel()], camera_id),
         )
 
     def merge_persons(self, source: str, target: str) -> None:
@@ -145,7 +141,7 @@ class PostgresStore:
             (self.event_id,),
             fetch="all",
         )
-        return [(p, k, np.asarray(v.to_numpy() if hasattr(v, "to_numpy") else v, np.float32)) for p, k, v in rows]
+        return [(p, k, np.asarray(v, np.float32)) for p, k, v in rows]
 
     def load_merges(self):
         return self.db.execute(
@@ -190,10 +186,13 @@ class PostgresStore:
         )
 
     # -- counts / checkpoints -------------------------------------------------------
-    def save_counts(self, inside: int, total_in: int, total_out: int, unique_guests: int) -> None:
+    def save_counts(self, inside: int, total_in: int, total_out: int, unique_guests: int, detail: dict | None = None) -> None:
+        import json
+
         self.db.execute(
-            "INSERT INTO counts (event_id, inside, total_in, total_out, unique_guests) VALUES (%s, %s, %s, %s, %s)",
-            (self.event_id, inside, total_in, total_out, unique_guests),
+            """INSERT INTO counts (event_id, inside, total_in, total_out, unique_guests, detail)
+               VALUES (%s, %s, %s, %s, %s, %s)""",
+            (self.event_id, inside, total_in, total_out, unique_guests, json.dumps(detail) if detail else None),
         )
 
     def last_counts(self) -> tuple[int, int] | None:

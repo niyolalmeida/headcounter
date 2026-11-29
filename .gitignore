@@ -6,7 +6,12 @@ data/
 models/*.pt
 models/*.pth
 models/*.onnx
-videos/
+models/insightface/
+videos/*
+!videos/.gitkeep
 .pytest_cache/
 appendonlydir/
 dump.rdb
+
+# Holds camera passwords: never commit
+config/cameras.yaml

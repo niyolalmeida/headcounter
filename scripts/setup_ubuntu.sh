@@ -2,7 +2,7 @@
 # One-time setup of a venue machine running Ubuntu 22.04 or 24.04, without Docker.
 # Run from the repository folder:   sudo bash scripts/setup_ubuntu.sh
 #
-# Installs PostgreSQL 16 + pgvector, Redis, Python, creates the database,
+# Installs PostgreSQL 16, Redis, Python, creates the database,
 # copies the app to /opt/headcounter and installs the systemd services that
 # start everything at boot and restart it after crashes or power cuts.
 # NVIDIA drivers and CUDA are NOT installed here (see README).
@@ -17,7 +17,7 @@ echo "==> Installing system packages"
 apt-get update
 apt-get install -y postgresql-common ca-certificates curl
 /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-apt-get install -y postgresql-16 postgresql-16-pgvector redis-server \
+apt-get install -y postgresql-16 redis-server \
   python3 python3-venv python3-dev build-essential ffmpeg rsync
 
 echo "==> Redis: save to disk every second"
@@ -44,6 +44,7 @@ if [[ ! -f "$APP/.env" ]]; then
       -e "s|PHOTO_ROOT=/data/photos|PHOTO_ROOT=$DATA/photos|" \
       -e "s|FOTOOWL_EXPORT_DIR=/data/exports/fotoowl|FOTOOWL_EXPORT_DIR=$DATA/exports/fotoowl|" \
       -e "s|OSNET_WEIGHTS=/models/|OSNET_WEIGHTS=$APP/models/|" \
+      -e "s|MODELS_DIR=/models|MODELS_DIR=$APP/models|" \
       "$APP/.env.example" > "$APP/.env"
   echo "CAMERAS_FILE=$APP/config/cameras.yaml" >> "$APP/.env"
   chmod 600 "$APP/.env"; chown headcounter:headcounter "$APP/.env"
@@ -63,7 +64,6 @@ END \$\$;
 SQL
 sudo -u postgres psql -tc "SELECT 1 FROM pg_database WHERE datname='$POSTGRES_DB'" | grep -q 1 \
   || sudo -u postgres createdb -O "$POSTGRES_USER" "$POSTGRES_DB"
-sudo -u postgres psql -d "$POSTGRES_DB" -c "CREATE EXTENSION IF NOT EXISTS vector;"
 sudo -u postgres psql -d "$POSTGRES_DB" -f "$APP/db/init/001_schema.sql" >/dev/null
 sudo -u postgres psql -d "$POSTGRES_DB" -c "GRANT ALL ON ALL TABLES IN SCHEMA public TO $POSTGRES_USER; GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO $POSTGRES_USER; ALTER SCHEMA public OWNER TO $POSTGRES_USER;" >/dev/null
 for t in $(sudo -u postgres psql -d "$POSTGRES_DB" -Atc "SELECT tablename FROM pg_tables WHERE schemaname='public'"); do

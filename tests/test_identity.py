@@ -99,3 +99,13 @@ def test_state_is_restored_after_restart():
     assert r2.unique_count == 1
     assert r2.observe("hall", 1, 10.0, face=near(face, 0.3, 3)) == pid
     assert store.seq == 1
+
+
+def test_people_in_same_frame_excluded_even_if_other_was_seen_long_ago():
+    # Processing paused (e.g. model warm-up): the other track's last_seen is
+    # old, but it's in this frame, so it must still be excluded.
+    _, r = make()
+    face = unit(1)
+    a = r.observe("entrance", 2, 0.0, face=face, visible={1, 2})
+    b = r.observe("entrance", 1, 5.0, face=near(face, 0.2, 1), visible={1, 2})
+    assert a != b

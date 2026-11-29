@@ -1,4 +1,4 @@
-"""Database tests. Run against a throwaway PostgreSQL with pgvector:
+"""Database tests. Run against a throwaway PostgreSQL database:
 
     HEADCOUNTER_TEST_DATABASE_URL=postgresql://user:pw@localhost/testdb pytest tests/test_db.py
 """

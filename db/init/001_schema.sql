@@ -1,7 +1,5 @@
--- Headcounter database schema (PostgreSQL 14+ with the pgvector extension).
--- Safe to run more than once.
-
-CREATE EXTENSION IF NOT EXISTS vector;
+-- Headcounter database schema (plain PostgreSQL 14+, no extensions needed,
+-- so it installs the same way on Windows and Linux). Safe to run more than once.
 
 -- One row per wedding / function.
 CREATE TABLE IF NOT EXISTS events (
@@ -41,13 +39,12 @@ CREATE TABLE IF NOT EXISTS embeddings (
     event_id    INTEGER NOT NULL,
     person_id   TEXT NOT NULL,
     kind        TEXT NOT NULL CHECK (kind IN ('face', 'outfit')),
-    embedding   vector(512) NOT NULL,
+    embedding   REAL[] NOT NULL,                -- 512 numbers; matching runs in memory
     camera_id   TEXT NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     FOREIGN KEY (event_id, person_id) REFERENCES persons(event_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 );
 CREATE INDEX IF NOT EXISTS embeddings_person_idx ON embeddings (event_id, person_id);
-CREATE INDEX IF NOT EXISTS embeddings_hnsw_idx ON embeddings USING hnsw (embedding vector_cosine_ops);
 
 -- Where and when each guest was seen (throttled: one row per person/camera/zone
 -- every SIGHTING_INTERVAL_SECONDS). zone is e.g. 'buffet'.
@@ -97,6 +94,8 @@ CREATE TABLE IF NOT EXISTS counts (
     inside         INTEGER NOT NULL,
     total_in       INTEGER NOT NULL,
     total_out      INTEGER NOT NULL,
-    unique_guests  INTEGER NOT NULL
+    unique_guests  INTEGER NOT NULL,
+    detail         JSONB              -- camera status etc. for the dashboard
 );
+ALTER TABLE counts ADD COLUMN IF NOT EXISTS detail JSONB;
 CREATE INDEX IF NOT EXISTS counts_event_time_idx ON counts (event_id, at DESC);

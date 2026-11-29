@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .config import CameraConfig, Settings, load_cameras
+from .config import CameraConfig, Settings, load_cameras, load_env_file
 from .counting import LineCounter, zone_for
 from .identity import IdentityResolver, MemoryStore
 from .photos import BestShotKeeper, crop
@@ -127,6 +127,7 @@ class Processor:
 
         h, w = image.shape[:2]
         boxes = [d.box for d in detections]
+        visible = {d.track_id for d in detections}
         for i, d in enumerate(detections):
             person_crop = crop(image, d.box, pad=0.0)
             if person_crop.size == 0:
@@ -143,6 +144,7 @@ class Processor:
                 camera_id, d.track_id, now,
                 face=face.embedding if face else None,
                 outfit=outfit,
+                visible=visible,
             )
 
             foot = (((d.box[0] + d.box[2]) / 2) / w, d.box[3] / h)
@@ -188,7 +190,10 @@ class Processor:
         self.store.touch_persons(dict(self._last_seen))
         self._last_seen.clear()
         snap = self.snapshot(streams)
-        self.store.save_counts(snap["inside"], snap["total_in"], snap["total_out"], snap["unique_guests"])
+        self.store.save_counts(
+            snap["inside"], snap["total_in"], snap["total_out"], snap["unique_guests"],
+            {"cameras": snap["cameras"], "event_name": snap["event_name"]},
+        )
         if self.publisher:
             self.publisher.publish(snap)
         self.resolver.end_stale_tracks(now)
@@ -203,7 +208,7 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
     from .fotoowl import FotoOwlExporter
     from .ingest import CameraStream
     from .live import LivePublisher
-    from .models import FaceEmbedder, OutfitEmbedder, PersonTracker
+    from .models import FaceEmbedder, OutfitEmbedder, make_tracker
 
     cameras = load_cameras(settings.cameras_file)
     if dry_run:
@@ -215,9 +220,9 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
         db.apply_schema()
         store = PostgresStore(db, settings.event_slug, settings.event_name)
 
-    tracker = PersonTracker(settings.yolo_model, settings.device, settings.yolo_confidence)
+    tracker = make_tracker(settings.yolo_model, settings.device, settings.yolo_confidence)
     try:
-        face = FaceEmbedder(settings.device)
+        face = FaceEmbedder(settings.device, models_dir=settings.models_dir)
     except Exception as exc:  # noqa: BLE001
         log.warning("face recognition unavailable (%s); using outfit matching only", exc)
         face = None
@@ -271,6 +276,7 @@ def main() -> None:
     ap.add_argument("--max-seconds", type=float, default=None)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    load_env_file()
     settings = Settings()
     if args.cameras:
         settings.cameras_file = args.cameras

@@ -117,8 +117,9 @@ def zip_event(photo_root: str, event_slug: str, out: str) -> int:
 
 
 def main() -> None:
-    from .config import Settings
+    from .config import Settings, load_env_file
 
+    load_env_file()
     s = Settings()
     ap = argparse.ArgumentParser(description="Foto Owl export tools")
     sub = ap.add_subparsers(dest="cmd", required=True)

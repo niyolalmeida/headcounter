@@ -17,9 +17,10 @@ from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-from .config import Settings
+from .config import Settings, load_env_file
 from .live import live_key
 
+load_env_file()
 settings = Settings()
 app = FastAPI(title="Headcounter", docs_url=None, redoc_url=None)
 security = HTTPBasic()
@@ -73,23 +74,36 @@ def event_id(slug: str) -> int | None:
 
 
 def live_snapshot(slug: str) -> dict:
-    try:
-        raw = redis_client().get(live_key(slug))
-        if raw:
-            return json.loads(raw)
-    except Exception:  # noqa: BLE001 - fall back to the database
-        pass
+    if settings.redis_url:
+        try:
+            raw = redis_client().get(live_key(slug))
+            if raw:
+                return json.loads(raw)
+        except Exception:  # noqa: BLE001 - fall back to the database
+            pass
     eid = event_id(slug)
     if eid is None:
         return {"event": slug, "inside": 0, "total_in": 0, "total_out": 0, "unique_guests": 0, "cameras": {}, "source": "none"}
     row = db().execute(
-        "SELECT inside, total_in, total_out, unique_guests, extract(epoch from at) FROM counts WHERE event_id = %s ORDER BY at DESC LIMIT 1",
+        """SELECT inside, total_in, total_out, unique_guests, extract(epoch from at), detail
+           FROM counts WHERE event_id = %s ORDER BY at DESC LIMIT 1""",
         (eid,),
         fetch="one",
     )
     if not row:
         return {"event": slug, "inside": 0, "total_in": 0, "total_out": 0, "unique_guests": 0, "cameras": {}, "source": "database"}
-    return {"event": slug, "inside": row[0], "total_in": row[1], "total_out": row[2], "unique_guests": row[3], "updated_at": float(row[4]), "cameras": {}, "source": "database"}
+    detail = row[5] or {}
+    return {
+        "event": slug,
+        "event_name": detail.get("event_name"),
+        "inside": row[0],
+        "total_in": row[1],
+        "total_out": row[2],
+        "unique_guests": row[3],
+        "updated_at": float(row[4]),
+        "cameras": detail.get("cameras", {}),
+        "source": "database",
+    }
 
 
 # -- routes ----------------------------------------------------------------------------

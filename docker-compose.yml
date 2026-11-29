@@ -2,7 +2,7 @@
 # Usage:  cp .env.example .env  &&  docker compose up -d --build
 services:
   db:
-    image: pgvector/pgvector:pg16
+    image: postgres:16
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -34,7 +34,7 @@ services:
       - ./data:/data
       - ./config:/app/config:ro
       - ./models:/models
-      - ./videos:/videos:ro
+      - ./videos:/app/videos:ro
       - insightface:/root/.insightface
     depends_on:
       db: { condition: service_healthy }

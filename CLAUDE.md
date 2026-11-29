@@ -5,8 +5,9 @@ De-duplicated guest headcount from venue CCTV for wedding caterers. See README.m
 ## Layout
 - `headcounter/pipeline.py` main loop; `Processor` holds per-camera state and is testable with fake models.
 - `identity.py` assigns unique person IDs (face first, outfit fallback, merges). Pure numpy, no ML imports.
-- `models.py` is the only module importing ultralytics/supervision/insightface/torchreid, all lazily.
-- `db.py` PostgreSQL (psycopg 3 + pgvector), autocommit; schema in `db/init/001_schema.sql` (idempotent).
+- `models.py` is the only module importing ultralytics/insightface/torchreid/onnxruntime, all lazily.
+- DEVICE: `cuda:0` (NVIDIA, Ultralytics track), `directml` (AMD/Intel on Windows: YOLO exported to ONNX, ONNX Runtime DirectML + supervision ByteTrack), `cpu`.
+- `db.py` PostgreSQL (psycopg 3, plain Postgres, embeddings as REAL[]), autocommit; schema in `db/init/001_schema.sql` (idempotent).
 - Default deployment is systemd on Ubuntu (`deploy/systemd`, `scripts/setup_ubuntu.sh`); Docker is optional.
 
 ## Commands

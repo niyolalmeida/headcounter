@@ -91,6 +91,12 @@ class CameraStream:
             self._latest = Frame(self.cam.id, image, self._clock(), self._index)
 
     def _run(self) -> None:
+        import os
+
+        if self.cam.is_file and not os.path.exists(self.cam.source):
+            log.error("camera %s: video file not found: %s (skipping it)", self.cam.id, self.cam.source)
+            self.finished.set()
+            return
         backoff = 1.0
         while not self._stop.is_set():
             cap = None

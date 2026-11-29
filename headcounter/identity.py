@@ -118,6 +118,7 @@ class _Track:
     person_id: str | None = None
     outfit: np.ndarray | None = None  # running mean
     faces: list[np.ndarray] = field(default_factory=list)
+    visible: set[int] | None = None  # track IDs in the current frame
 
 
 class IdentityResolver:
@@ -172,8 +173,13 @@ class IdentityResolver:
         now: float,
         face: np.ndarray | None = None,
         outfit: np.ndarray | None = None,
+        visible: set[int] | None = None,
     ) -> str | None:
-        """Feed one observation of a track. Returns its person ID once known."""
+        """Feed one observation of a track. Returns its person ID once known.
+
+        `visible` is the set of all track IDs in the same camera frame; those
+        people can't be this person.
+        """
         with self._lock:
             key = (camera_id, track_id)
             tr = self._tracks.get(key)
@@ -181,6 +187,7 @@ class IdentityResolver:
                 tr = self._tracks[key] = _Track(camera_id, track_id)
             tr.frames += 1
             tr.last_seen = now
+            tr.visible = visible
             if outfit is not None:
                 o = normalize(outfit)
                 tr.outfit = o if tr.outfit is None else normalize(0.8 * tr.outfit + 0.2 * o)
@@ -207,13 +214,15 @@ class IdentityResolver:
     # -- internals ---------------------------------------------------------------
     def _busy_persons(self, tr: _Track) -> set[str]:
         """IDs of other people currently visible in the same camera."""
+        def co_visible(t: _Track) -> bool:
+            if tr.visible is not None:
+                return t.track_id in tr.visible
+            return tr.last_seen - t.last_seen < 1.0
+
         return {
             t.person_id
             for t in self._tracks.values()
-            if t is not tr
-            and t.camera_id == tr.camera_id
-            and t.person_id
-            and tr.last_seen - t.last_seen < 1.0
+            if t is not tr and t.camera_id == tr.camera_id and t.person_id and co_visible(t)
         }
 
     def _assign(self, tr: _Track, now: float) -> str:

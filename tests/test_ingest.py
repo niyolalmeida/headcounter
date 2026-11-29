@@ -72,3 +72,9 @@ def test_live_stream_reconnects_after_failures():
     assert frame is not None
     assert len(attempts) >= 3
     assert s.reconnects >= 2
+
+
+def test_missing_video_file_is_skipped(tmp_path):
+    s = CameraStream(CameraConfig(id="c", source=str(tmp_path / "nope.mp4"))).start()
+    assert s.finished.wait(2)
+    s.stop()

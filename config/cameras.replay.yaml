@@ -1,17 +1,20 @@
 # Test setup: replays recorded videos instead of live cameras.
-# Put your recordings in ./videos and run:
-#   CAMERAS_FILE=/config/cameras.replay.yaml docker compose up
+# Put your recordings in the videos/ folder (next to this config folder).
+# Remove the "hall" entry if you only have one video.
+#
+# The gate line runs across the frame at 60% of the height. People walking
+# DOWN the picture (towards the camera) across it count as entering.
 cameras:
   - id: entrance
     name: Entrance (recorded)
-    source: /videos/entrance.mp4
+    source: videos/entrance.mp4
     role: gate
-    line: [[0.10, 0.60], [0.90, 0.60]]
+    line: [[0.0, 0.60], [1.0, 0.60]]
     in_side: right
-    loop: false
+    realtime: false   # process every frame, even on a slow computer
 
   - id: hall
     name: Hall (recorded)
-    source: /videos/hall.mp4
+    source: videos/hall.mp4
     role: roaming
-    loop: false
+    realtime: false
