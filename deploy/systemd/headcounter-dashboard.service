@@ -1,0 +1,16 @@
+[Unit]
+Description=Headcounter dashboard (live count and guest photos)
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=headcounter
+WorkingDirectory=/opt/headcounter
+EnvironmentFile=/opt/headcounter/.env
+ExecStart=/opt/headcounter/.venv/bin/uvicorn headcounter.api:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

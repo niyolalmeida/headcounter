@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Headcounter</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --accent:#0a7d55; --warn:#b54708; --line:#e4e4e0; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141416; --card:#1f1f22; --ink:#f2f2f2; --muted:#9a9aa0; --accent:#3ecf8e; --warn:#f79009; --line:#2c2c30; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:16px 20px; display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px; }
+  h1 { margin:0; font-size:20px; } .muted { color:var(--muted); font-size:13px; }
+  main { padding:0 20px 40px; max-width:1200px; margin:0 auto; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .big { font-size:48px; font-weight:700; font-variant-numeric:tabular-nums; line-height:1.1; }
+  .primary .big { color:var(--accent); font-size:64px; }
+  h2 { font-size:15px; margin:24px 0 10px; }
+  .cams { display:flex; flex-wrap:wrap; gap:8px; }
+  .pill { padding:6px 10px; border-radius:999px; border:1px solid var(--line); background:var(--card); font-size:13px; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; background:var(--muted); }
+  .on { background:var(--accent); } .off { background:var(--warn); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; }
+  .person img { width:100%; aspect-ratio:3/4; object-fit:cover; border-radius:8px; background:var(--line); }
+  .thumbs { display:flex; gap:4px; margin-top:4px; } .thumbs img { width:32px; height:42px; object-fit:cover; border-radius:4px; cursor:pointer; }
+  .pid { font-weight:600; font-size:14px; margin-top:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="event">Headcounter</h1>
+  <span class="muted" id="updated">connecting…</span>
+</header>
+<main>
+  <section class="stats">
+    <div class="card primary"><div class="muted">Unique guests (for catering)</div><div class="big" id="unique">–</div></div>
+    <div class="card"><div class="muted">Inside right now</div><div class="big" id="inside">–</div></div>
+    <div class="card"><div class="muted">Entries</div><div class="big" id="in">–</div></div>
+    <div class="card"><div class="muted">Exits</div><div class="big" id="out">–</div></div>
+  </section>
+  <h2>Cameras</h2><div class="cams" id="cams"></div>
+  <h2>Zones</h2><div class="cams" id="zones"><span class="muted">No zones yet</span></div>
+  <h2>Guests <span class="muted" id="ptotal"></span></h2>
+  <div class="grid" id="people"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function render(s) {
+  $("event").textContent = s.event_name || s.event || "Headcounter";
+  $("unique").textContent = s.unique_guests; $("inside").textContent = s.inside;
+  $("in").textContent = s.total_in; $("out").textContent = s.total_out;
+  $("updated").textContent = s.updated_at ? "Updated " + new Date(s.updated_at * 1000).toLocaleTimeString() : "";
+  const cams = $("cams"); cams.innerHTML = "";
+  for (const [id, c] of Object.entries(s.cameras || {})) {
+    const el = document.createElement("span"); el.className = "pill";
+    const cls = c.connected === false ? "off" : (c.connected ? "on" : "");
+    el.innerHTML = `<span class="dot ${cls}"></span>`;
+    el.append(`${c.name} · ${c.role} · ${c.fps} fps`);
+    cams.append(el);
+  }
+}
+let ws, pollTimer;
+function poll() { fetch("/api/live").then(r => r.json()).then(render).catch(() => {}); }
+function connect() {
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/live");
+  ws.onmessage = e => render(JSON.parse(e.data));
+  ws.onopen = () => { clearInterval(pollTimer); pollTimer = null; };
+  ws.onclose = () => { if (!pollTimer) pollTimer = setInterval(poll, 2000); setTimeout(connect, 5000); };
+}
+async function loadPeople() {
+  try {
+    const d = await (await fetch("/api/persons?limit=500")).json();
+    $("ptotal").textContent = `(${d.total})`;
+    const grid = $("people"); grid.innerHTML = "";
+    for (const p of d.persons) {
+      const card = document.createElement("div"); card.className = "card person";
+      const best = [...p.photos].sort((a, b) => b.score - a.score)[0];
+      const main = document.createElement("img"); main.loading = "lazy"; main.alt = p.id;
+      if (best) main.src = best.url;
+      card.append(main);
+      const name = document.createElement("div"); name.className = "pid"; name.textContent = p.id; card.append(name);
+      const sub = document.createElement("div"); sub.className = "muted";
+      sub.textContent = `${p.photos.length} camera${p.photos.length === 1 ? "" : "s"} · since ${new Date(p.first_seen).toLocaleTimeString()}`;
+      card.append(sub);
+      const thumbs = document.createElement("div"); thumbs.className = "thumbs";
+      for (const ph of p.photos) { const t = document.createElement("img"); t.src = ph.url; t.title = ph.camera; t.onclick = () => main.src = ph.url; thumbs.append(t); }
+      card.append(thumbs); grid.append(card);
+    }
+    const z = await (await fetch("/api/zones")).json();
+    const zones = $("zones");
+    if (Object.keys(z).length) { zones.innerHTML = ""; for (const [k, v] of Object.entries(z)) { const el = document.createElement("span"); el.className = "pill"; el.textContent = `${k}: ${v} guests`; zones.append(el); } }
+  } catch (e) {}
+}
+poll(); connect(); loadPeople(); setInterval(loadPeople, 30000);
+</script>
+</body>
+</html>

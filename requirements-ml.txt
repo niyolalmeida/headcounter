@@ -1,0 +1,9 @@
+# AI models for the camera processor. Install PyTorch for your CUDA version
+# first (https://pytorch.org/get-started/locally/), then: pip install -r requirements-ml.txt
+-r requirements.txt
+ultralytics>=8.3
+supervision>=0.25
+insightface>=0.7.3
+onnxruntime-gpu>=1.17 ; platform_machine == "x86_64"
+# OSNet outfit re-ID. Optional: without it a colour-based fallback is used.
+torchreid @ git+https://github.com/KaiyangZhou/deep-person-reid.git

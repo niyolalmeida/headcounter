@@ -1,0 +1,83 @@
+# OPTIONAL. The default install is without Docker (see README).
+# Usage:  cp .env.example .env  &&  docker compose up -d --build
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7
+    restart: always
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redisdata:/data
+
+  processor:
+    build: { context: ., dockerfile: deploy/docker/Dockerfile }
+    restart: always
+    command: ["python", "-m", "headcounter.pipeline"]
+    env_file: .env
+    environment:
+      CAMERAS_FILE: ${CAMERAS_FILE:-/app/config/cameras.yaml}
+    volumes:
+      - ./data:/data
+      - ./config:/app/config:ro
+      - ./models:/models
+      - ./videos:/videos:ro
+      - insightface:/root/.insightface
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_started }
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: all, capabilities: [gpu] }
+
+  dashboard:
+    build: { context: ., dockerfile: deploy/docker/Dockerfile }
+    restart: always
+    command: ["uvicorn", "headcounter.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file: .env
+    ports: ["8000:8000"]
+    volumes:
+      - ./data:/data:ro
+    depends_on:
+      db: { condition: service_healthy }
+
+  scheduler:
+    # Nightly retention cleanup and database backup.
+    build: { context: ., dockerfile: deploy/docker/Dockerfile }
+    restart: always
+    env_file: .env
+    environment:
+      BACKUP_DIR: /data/backups
+    command:
+      - bash
+      - -c
+      - |
+        while true; do
+          python -m headcounter.retention || true
+          scripts/backup.sh || true
+          sleep 86400
+        done
+    volumes:
+      - ./data:/data
+    depends_on:
+      db: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  redisdata:
+  insightface:

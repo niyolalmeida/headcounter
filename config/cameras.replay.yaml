@@ -1,0 +1,17 @@
+# Test setup: replays recorded videos instead of live cameras.
+# Put your recordings in ./videos and run:
+#   CAMERAS_FILE=/config/cameras.replay.yaml docker compose up
+cameras:
+  - id: entrance
+    name: Entrance (recorded)
+    source: /videos/entrance.mp4
+    role: gate
+    line: [[0.10, 0.60], [0.90, 0.60]]
+    in_side: right
+    loop: false
+
+  - id: hall
+    name: Hall (recorded)
+    source: /videos/hall.mp4
+    role: roaming
+    loop: false
