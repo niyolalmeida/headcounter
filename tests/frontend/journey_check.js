@@ -135,7 +135,7 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: `$
   const video = await page.$$eval(".tile .video img", (imgs) => imgs.map((i) => i.naturalWidth));
   check(video.every((w) => w > 0), "62 live video shows on every tile", video.join(","));
   const boxes = await page.evaluate(() => Object.values(cam.dets).reduce((n, d) => n + (d.people || []).length, 0));
-  check(boxes > 0, "62 AI boxes with track/guest IDs arrive over the WebSocket", `${boxes} people boxes`);
+  check(boxes > 0, "62 person boxes with track/guest IDs arrive over the WebSocket", `${boxes} people boxes`);
   await shot(page, "g62-cameras-live");
 
   // 63. Current Event page: name, host, counts, connected cameras, activity.

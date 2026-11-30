@@ -6,7 +6,7 @@
 //   node tests/frontend/cameras_check.js
 //
 // Needs Node and Playwright (npm i playwright). It starts with no cameras,
-// adds one through the UI, checks live video, aligned AI boxes, stable track
+// adds one through the UI, checks live video, aligned person boxes, stable track
 // IDs, WebSocket activity, editing, and removes the camera again.
 // It also fails if the camera password ever reaches the browser.
 

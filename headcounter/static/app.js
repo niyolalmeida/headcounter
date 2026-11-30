@@ -533,7 +533,7 @@ function buildTiles() {
       "Click “Test connection”. You should see a picture from the camera.",
       "Choose the role: ENTRY for the door people come in by, EXIT for the way out, MONITORING for the hall, buffet or stage.",
       "For ENTRY and EXIT, drag the ends of the yellow line across the doorway and check which side is INSIDE. Save.",
-      "Start the event. Cameras connect within a few seconds and show live AI boxes while the camera processor runs (hc start).",
+      "Start the event. Cameras connect within a few seconds and show live person boxes while the camera processor runs (hc start).",
     ]) ol.append(el("li", null, step));
     box.append(ol);
     const b = el("button", "btn primary big-btn", "+ ADD CAMERA"); b.type = "button"; b.onclick = () => openCameraDialog(null);

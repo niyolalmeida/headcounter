@@ -19,7 +19,7 @@ weddings and events.
   review queue instead of changing the count.
 * **Survives power cuts**: IDs, counts and photos resume where they stopped.
 * **Keeps photos for 21 days** (configurable), then deletes them.
-* **Live CCTV monitoring**: every camera's live video with AI boxes
+* **Live CCTV monitoring**: every camera's live video with person boxes
   (`PERSON #104 | 96%`), ONLINE/OFFLINE status, FPS, and a live activity
   feed; add, test and edit cameras from the dashboard.
 * Runs on **Windows 10/11** or **Ubuntu**, no Docker needed. Docker is optional.
