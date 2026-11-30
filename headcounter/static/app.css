@@ -309,12 +309,33 @@ a.btn { text-decoration:none; display:inline-block; }
   display:grid; grid-template-columns:minmax(0,1.45fr) minmax(16rem,22rem);
   column-gap:4rem; align-items:start; padding-top:2.75rem; padding-bottom:0.5rem;
 }
+#page-event .count-pick { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 1.25rem; }
+#page-event .count-opt {
+  position:relative; display:inline-flex; align-items:center; justify-content:center;
+  min-height:36px; padding:6px 12px;
+  border:1px solid var(--line); border-radius:4px; background:transparent; color:var(--ink);
+  font-size:var(--text-sm); font-weight:600; cursor:pointer;
+}
+#page-event .count-opt input { position:absolute; inset:0; margin:0; opacity:0; cursor:pointer; }
+#page-event .count-opt:hover { border-color:var(--accent); }
+#page-event .count-opt:has(input:checked) { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
+#page-event .count-opt:has(input:focus-visible) { outline:2px solid var(--ink); outline-offset:3px; }
+#page-event .count-figures { display:flex; flex-direction:column; gap:1.5rem; }
 #page-event .guest-num {
-  margin:0; color:var(--accent); font-size:clamp(var(--text-3xl), 9vw, var(--text-4xl));
+  margin:0; color:var(--ink); font-size:var(--text-xl);
   font-weight:600; line-height:0.95; letter-spacing:-0.02em;
   font-variant-numeric:tabular-nums; text-wrap:balance;
 }
+#page-event .count-figure .guest-note { display:none; }
 #page-event .guest-note { max-width:36ch; margin:1rem 0 0; font-size:var(--text-base); line-height:1.5; color:var(--muted); }
+html:not([data-count="total"]) #page-event .count-figure[data-mode="unique"],
+html[data-count="total"] #page-event .count-figure[data-mode="total"] { order:-1; }
+html:not([data-count="total"]) #page-event .count-figure[data-mode="unique"] .guest-num,
+html[data-count="total"] #page-event .count-figure[data-mode="total"] .guest-num {
+  color:var(--accent); font-size:clamp(var(--text-3xl), 9vw, var(--text-4xl));
+}
+html:not([data-count="total"]) #page-event .count-figure[data-mode="unique"] .guest-note,
+html[data-count="total"] #page-event .count-figure[data-mode="total"] .guest-note { display:block; }
 #page-event .guest-side { border-top:1px solid var(--line); }
 #page-event .inside-now, #page-event .flow div {
   display:grid; grid-template-columns:minmax(0,1fr) auto; gap:1rem; align-items:baseline;
