@@ -105,7 +105,8 @@ Walk in front of the camera and check, on the Cameras page:
   **OFFLINE** and "Camera disconnected". Plug it back in: it reconnects by
   itself and logs "Camera reconnected".
 - **Grid / Single** switch views, **Full screen** fills the screen,
-  **Person boxes** hides the boxes. **Current Event** shows the guest count,
+  **Person boxes** hides the boxes. **Current Event** shows unique guests, or
+  **Total count** for every confirmed entry,
   **Detection Logs** keeps every event, **Analytics** shows totals.
 
 `.\hc logs` shows what the processor is doing (Ctrl+C stops watching).

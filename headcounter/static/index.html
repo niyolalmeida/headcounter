@@ -13,6 +13,12 @@
     if (saved === "light" || saved === "dark" || saved === "system") theme = saved;
   } catch (e) { /* private mode: keep System */ }
   document.documentElement.setAttribute("data-theme", theme);
+  var count = "unique";
+  try {
+    var savedCount = localStorage.getItem("headcounter-count");
+    if (savedCount === "unique" || savedCount === "total") count = savedCount;
+  } catch (e) { /* private mode: keep Unique guests */ }
+  document.documentElement.setAttribute("data-count", count);
 })();
 </script>
 <link rel="stylesheet" href="app.css">
@@ -80,11 +86,24 @@
         </div>
       </header>
 
-      <section class="guest-hero" aria-labelledby="unique-label">
+      <section class="guest-hero" aria-label="Counts">
         <div class="guest-lead">
-          <p class="kicker" id="unique-label">Unique guests</p>
-          <p class="guest-num" id="unique">–</p>
-          <p class="guest-note">Confirmed people. Counted once each, however often they are seen.</p>
+          <div class="count-pick" role="radiogroup" aria-label="Count shown large">
+            <label class="count-opt"><input type="radio" name="count-mode" value="unique" checked><span>Unique guests</span></label>
+            <label class="count-opt"><input type="radio" name="count-mode" value="total"><span>Total count</span></label>
+          </div>
+          <div class="count-figures">
+            <div class="count-figure" data-mode="unique">
+              <p class="kicker" id="unique-label">Unique guests</p>
+              <p class="guest-num" id="unique">–</p>
+              <p class="guest-note">Confirmed people. Counted once each, however often they are seen.</p>
+            </div>
+            <div class="count-figure" data-mode="total">
+              <p class="kicker" id="total-label">Total count</p>
+              <p class="guest-num" id="total">–</p>
+              <p class="guest-note">Every confirmed entry. Someone who leaves and comes back is counted again.</p>
+            </div>
+          </div>
         </div>
         <div class="guest-side">
           <div class="inside-now">

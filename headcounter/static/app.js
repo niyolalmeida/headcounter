@@ -65,6 +65,27 @@ for (const input of document.querySelectorAll('input[name="theme"]')) {
   input.addEventListener("change", () => { if (input.checked) applyTheme(input.value); });
 }
 
+/* The large figure on Current Event. Unique guests stays the default. */
+const COUNT_KEY = "headcounter-count";
+const COUNT_MODES = ["unique", "total"];
+function applyCountMode(choice) {
+  const mode = COUNT_MODES.includes(choice) ? choice : "unique";
+  document.documentElement.dataset.count = mode;
+  try { localStorage.setItem(COUNT_KEY, mode); } catch (e) { /* private mode: this visit only */ }
+  for (const input of document.querySelectorAll('input[name="count-mode"]')) input.checked = input.value === mode;
+}
+function savedCountMode() {
+  try {
+    const saved = localStorage.getItem(COUNT_KEY);
+    if (COUNT_MODES.includes(saved)) return saved;
+  } catch (e) { /* keep Unique guests */ }
+  return document.documentElement.dataset.count || "unique";
+}
+applyCountMode(savedCountMode());
+for (const input of document.querySelectorAll('input[name="count-mode"]')) {
+  input.addEventListener("change", () => { if (input.checked) applyCountMode(input.value); });
+}
+
 /* ------------------------------------------------------------------ routing */
 const pages = ["events", "event", "people", "cameras", "logs", "analytics", "settings"];
 const onShow = {};
@@ -198,6 +219,7 @@ function renderDashboard(s) {
   s = lastSnap;
   if (!evs.current) $("event").textContent = s.event_name || s.event || "Current event";
   $("unique").textContent = s.unique_guests ?? "–"; $("inside").textContent = s.inside ?? "–";
+  $("total").textContent = s.total_in ?? "–";
   $("in").textContent = s.total_in ?? "–"; $("out").textContent = s.total_out ?? "–";
   $("detections").textContent = s.total_detections ?? "–";
   const pending = s.pending_review ?? 0;
