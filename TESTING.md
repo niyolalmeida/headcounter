@@ -74,7 +74,7 @@ Everything is done on the website; you never edit a file.
 7. Click **Save**. Add the other cameras the same way.
 8. Click **Start event** (in the yellow banner, or on **Current Event**).
    Within a few seconds each camera shows **ONLINE** with live video, the
-   counting line and AI boxes. **Stop event** at the end of the function.
+   counting line and person boxes. **Stop event** at the end of the function.
    Only one event runs at a time; starting another stops the first (it
    asks you to click twice).
 
@@ -105,7 +105,7 @@ Walk in front of the camera and check, on the Cameras page:
   **OFFLINE** and "Camera disconnected". Plug it back in: it reconnects by
   itself and logs "Camera reconnected".
 - **Grid / Single** switch views, **Full screen** fills the screen,
-  **AI boxes** hides the boxes. **Current Event** shows the guest count,
+  **Person boxes** hides the boxes. **Current Event** shows the guest count,
   **Detection Logs** keeps every event, **Analytics** shows totals.
 
 `.\hc logs` shows what the processor is doing (Ctrl+C stops watching).
