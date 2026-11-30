@@ -203,7 +203,7 @@ missed detections (very crowded halls, unusual camera angles, low light).
 11. Numbers come from a locked counter row in PostgreSQL, with a unique
    (event, number) constraint, so two cameras can never get the same number.
 
-The thresholds default per matcher (OSNet 0.70 / 0.55, colour 0.88 / 0.75);
+The thresholds default per matcher (OSNet 0.70 / 0.55, colour 0.84 / 0.72);
 set `REID_MATCH_THRESHOLD` / `REID_NEW_THRESHOLD` in `.env` to override.
 Higher means stricter: fewer wrong merges, more reviews.
 
@@ -364,6 +364,12 @@ Before a real event, replay footage from a past wedding:
 4. Compare the final "unique guests" in the log with a manual count of the
    same footage, look through `data/photos/replay-test/` for people split
    across two IDs or two people sharing one, and adjust the thresholds.
+
+**Cross-camera re-ID test** (one person walks ENTRY -> HALL -> BUFFET -> EXIT,
+PASS/FAIL report per step): `hc reid-test` on Windows, or
+`python -m headcounter.reid_test [--event SLUG] [--steps "Entrance,Hall,Buffet,Exit"] [--record]`
+on live cameras, or `--videos entry=a.mp4 hall=b.mp4 buffet=c.mp4 exit=d.mp4`
+on recorded clips. See TESTING.md, section 8.
 
 Unit tests (no GPU needed):
 

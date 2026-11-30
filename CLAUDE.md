@@ -24,6 +24,7 @@ De-duplicated guest headcount from venue CCTV for wedding caterers. See README.m
 - Replay a video without DB: `python -m headcounter.pipeline --cameras config/cameras.replay.yaml --dry-run`
 - Dashboard: `uvicorn headcounter.api:app --port 8000`
 - Browser checks (need running processor + dashboard + cameras): `HC_PASSWORD=.. HC_SOURCES=a,b,c node tests/frontend/journey_check.js` (whole journey, starts a test event), `HC_PASSWORD=.. HC_SOURCE=.. node tests/frontend/cameras_check.js`
+- Cross-camera re-ID test (one person ENTRY->...->EXIT, PASS/FAIL report in data/reid_tests/): `python -m headcounter.reid_test [--event SLUG] [--steps a,b,c,d] [--record]` or `--videos entry=..mp4 hall=.. buffet=.. exit=..` (`hc reid-test` on Windows); results go to a new stopped "Re-ID test" event, `--no-db` keeps them out of PostgreSQL.
 - Reset dashboard password: `python -m headcounter.admin reset-password [--password X] [--env .env]`
 
 ## Rules
