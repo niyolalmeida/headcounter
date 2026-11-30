@@ -255,7 +255,7 @@ def test_same_outfit_under_two_camera_colour_casts_is_one_guest(tmp_path):
     s.min_track_frames, s.min_track_seconds, s.min_track_samples = 6, 0.5, 3
     s.checkpoint_seconds = 0
     s.crossing_confirm_frames = 2
-    s.reid_match_threshold, s.reid_new_threshold = 0.88, 0.75  # the colour matcher's settings
+    s.reid_match_threshold, s.reid_new_threshold = None, None  # the colour matcher's own defaults
     entry = CameraConfig(id="entrance", source="a", role="entry", line=[[0, 0.5], [1, 0.5]], in_side="right")
     hall = CameraConfig(id="hall", source="b", role="monitoring")
     p = Processor(s, [entry, hall], DryRunStore(), tracker=None, outfit_embedder=color_histogram_embedding,

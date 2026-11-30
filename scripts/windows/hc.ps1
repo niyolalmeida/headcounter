@@ -2,6 +2,7 @@
 #   hc start | stop | restart | status | logs
 #   hc check-camera "rtsp://user:pass@ip:554/..."
 #   hc replay [event-name]
+#   hc reid-test [options]
 #   hc reset-password [new-password]
 #   hc cleanup | backup | help
 param([string]$Command = "help", [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest)
@@ -69,6 +70,23 @@ switch ($Command) {
         Write-Host ""
         Write-Host "People folders: $App\data\events\$eventName\People"
     }
+    "reid-test" {
+        # Cross-camera re-ID test: one person walks ENTRY -> HALL -> BUFFET -> EXIT.
+        $running = Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Where-Object { $_.CommandLine -like "*headcounter.pipeline*" }
+        if ($running) {
+            Write-Host "Pausing live counting during the test (so the walk isn't counted in a real event)..." -ForegroundColor Yellow
+            Stop-HC "processor"
+        }
+        & $py -m headcounter.reid_test @Rest
+        $code = $LASTEXITCODE
+        if ($running) { Start-ScheduledTask -TaskName "Headcounter-processor"; Write-Host "Live counting started again." }
+        $latest = Get-ChildItem (Join-Path $App "data\reid_tests") -Directory -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+        if ($latest -and (Test-Path (Join-Path $latest.FullName "report.html"))) {
+            Start-Process (Join-Path $latest.FullName "report.html")
+            Write-Host "Send Claude the text report: $(Join-Path $latest.FullName 'report.txt')"
+        }
+        exit $code
+    }
     "reset-password" {
         # The processor and dashboard derive their private link from this
         # password, so both are restarted.
@@ -95,6 +113,8 @@ Headcounter commands (run in the headcounter folder):
   hc restart                     restart after changing settings
   hc status                      show whether everything is running
   hc replay [event-name]         test with videos in the videos folder
+  hc reid-test                   cross-camera test: one person walks ENTRY -> HALL -> BUFFET -> EXIT
+                                 (options: --steps "Entrance,Hall,Buffet,Exit"  --record  --no-db)
   hc reset-password              forgot the dashboard password? prints a new one
   hc cleanup                     delete photos older than RETENTION_DAYS now
   hc backup                      back up the database now

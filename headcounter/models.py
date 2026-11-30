@@ -192,7 +192,7 @@ def make_tracker(model_path: str, device: str, confidence: float):
 
 
 # Default thresholds per matcher (cosine similarity of averaged vectors).
-REID_DEFAULTS = {"osnet": (0.70, 0.55), "color": (0.88, 0.75)}
+REID_DEFAULTS = {"osnet": (0.70, 0.55), "color": (0.84, 0.72)}
 
 
 class OutfitEmbedder:
@@ -226,24 +226,70 @@ class OutfitEmbedder:
         return color_histogram_embedding(person_crop)
 
 
+GREY_BINS, HUE_BINS, SAT_BINS, VAL_BINS = 8, 12, 3, 3
+_PART_SIZE = GREY_BINS + HUE_BINS * SAT_BINS * VAL_BINS
+
+
+def _soft(values: np.ndarray, bins: int, circular: bool = False):
+    """Soft binning: each value is shared between its two nearest bins, so a
+    slightly different exposure moves weight gradually instead of jumping
+    to another bin. Returns (low bin, high bin, weight of the high bin)."""
+    x = values * bins - 0.5
+    lo = np.floor(x).astype(np.int64)
+    frac = (x - lo).astype(np.float32)
+    hi = lo + 1
+    if circular:
+        return lo % bins, hi % bins, frac
+    return np.clip(lo, 0, bins - 1), np.clip(hi, 0, bins - 1), frac
+
+
+def _part_histogram(hsv: np.ndarray) -> np.ndarray:
+    h = hsv[..., 0].ravel().astype(np.float32) / 180.0
+    s = hsv[..., 1].ravel().astype(np.float32) / 255.0
+    v = hsv[..., 2].ravel().astype(np.float32) / 255.0
+    # Whites, greys and blacks have no meaningful hue (a white shirt's "hue"
+    # is camera noise): they go to brightness-only bins. Clear colours go to
+    # hue x saturation x brightness bins. In between is shared.
+    chroma = np.clip((s * v - 0.08) / 0.12, 0.0, 1.0)
+    out = np.zeros(_PART_SIZE, np.float32)
+    g0, g1, gf = _soft(v, GREY_BINS)
+    grey = 1.0 - chroma
+    out[:GREY_BINS] += np.bincount(g0, grey * (1 - gf), GREY_BINS) + np.bincount(g1, grey * gf, GREY_BINS)
+    h0, h1, hf = _soft(h, HUE_BINS, circular=True)
+    s0, s1, sf = _soft(np.clip((s - 0.15) / 0.85, 0.0, 0.999), SAT_BINS)
+    v0, v1, vf = _soft(v, VAL_BINS)
+    n = HUE_BINS * SAT_BINS * VAL_BINS
+    colour = np.zeros(n, np.float32)
+    for hb, hw in ((h0, 1 - hf), (h1, hf)):
+        for sb, sw in ((s0, 1 - sf), (s1, sf)):
+            for vb, vw in ((v0, 1 - vf), (v1, vf)):
+                idx = (hb * SAT_BINS + sb) * VAL_BINS + vb
+                colour += np.bincount(idx, chroma * hw * sw * vw, n).astype(np.float32)
+    out[GREY_BINS:] = colour
+    return out
+
+
 def color_histogram_embedding(img: np.ndarray) -> np.ndarray:
-    """768-d HSV histogram of the head/shoulders, upper body and lower body
-    (fallback body match when OSNet isn't installed)."""
+    """Colour description of the head/shoulders, upper body and lower body
+    (fallback body match when OSNet isn't installed). Greys and whites are
+    described by brightness only, colours by hue/saturation/brightness, with
+    soft bins, so the same outfit under slightly different light stays close."""
     import cv2
 
+    h, w = img.shape[:2]
+    if h > 128:  # same detail whether the person is near or far
+        img = cv2.resize(img, (max(1, round(w * 128 / h)), 128), interpolation=cv2.INTER_AREA)
+        h = 128
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    h, w = hsv.shape[:2]
-    # Middle 70% of the width: less background at the sides of the box.
-    hsv = hsv[:, int(w * 0.15): max(int(w * 0.85), int(w * 0.15) + 1)]
-    parts = [hsv[: int(h * 0.25)], hsv[int(h * 0.25): int(h * 0.58)], hsv[int(h * 0.58):]]
+    cuts = [0, int(h * 0.25), int(h * 0.58), h]
     feats = []
-    for part in parts:
+    for a, b in zip(cuts, cuts[1:]):
+        part = hsv[a:b]
         if part.size == 0:
-            feats.append(np.zeros(256, np.float32))
+            feats.append(np.zeros(_PART_SIZE, np.float32))
             continue
-        hist = cv2.calcHist([part], [0, 1, 2], None, [16, 4, 4], [0, 180, 0, 256, 0, 256]).ravel()
-        hist = np.sqrt(hist / max(1.0, hist.sum()))  # Hellinger
-        feats.append(hist.astype(np.float32))
+        hist = _part_histogram(part)
+        feats.append(np.sqrt(hist / max(1e-6, float(hist.sum()))).astype(np.float32))  # Hellinger
     v = np.concatenate(feats)
     n = np.linalg.norm(v)
     return v / n if n else v

@@ -144,6 +144,39 @@ The same folders are on disk at
 `photos\GUEST_001_<camera>.jpg` and `metadata.json`. Unconfirmed detections
 never get a folder.
 
+### 8. Cross-camera test: one person on every camera
+
+This checks that the same person seen by ENTRY, HALL, BUFFET and EXIT stays
+**one guest**, that photos from every camera land in **his existing People
+folder**, and that one entry and one exit are counted. It runs the real
+detection and matching on your live cameras and writes a PASS/FAIL report.
+
+1. Set up the cameras on the website as usual (ENTRY camera with its line,
+   HALL and BUFFET as MONITORING, EXIT camera with its line).
+2. In the PowerShell window in the headcounter folder:
+   ```
+   .\hc reid-test --steps "Entrance,Hall,Buffet,Exit" --record
+   ```
+   Use your own camera names, in walking order. Without `--steps` the order
+   is ENTRY, then the MONITORING cameras as listed on the Cameras page, then EXIT.
+   Live counting is paused during the test and started again afterwards.
+3. One person (only him in front of the cameras) follows what the window
+   says: walk in through the entrance; walk into the hall and stay ~15
+   seconds, moving around; the same at the buffet; walk out through the exit.
+   Each step starts by itself as soon as the previous one is complete (or
+   after 2 minutes).
+4. The report opens in your browser: each step with ✓ or ✗, the guest ID,
+   the similarity score, and the photos saved. Send Claude the text version,
+   `data\reid_tests\<time>\report.txt` (no photos in it).
+
+The test makes its own event ("Re-ID test …", listed as stopped under All
+events), so real events are never touched. `--record` also saves what each
+camera saw in `data\reid_tests\<time>\clips\`, so the same walk can be
+replayed later without walking again:
+```
+.\hc reid-test --videos entry=data\reid_tests\<time>\clips\1_<id>.mp4 hall=... buffet=... exit=...
+```
+
 ### Quick test with a phone video (no camera needed)
 
 1. Record 30–60 seconds on your phone, held still in landscape, pointing
