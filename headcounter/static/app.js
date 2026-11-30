@@ -44,6 +44,27 @@ const fmtAgo = (t) => {
 };
 const pct = (c) => (c === null || c === undefined ? "" : `${Math.round(c * 100)}%`);
 
+/* --------------------------------------------------------------- appearance */
+const THEME_KEY = "headcounter-theme";
+const THEMES = ["light", "dark", "system"];
+function applyTheme(choice) {
+  const theme = THEMES.includes(choice) ? choice : "system";
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem(THEME_KEY, theme); } catch (e) { /* private mode: this visit only */ }
+  for (const input of document.querySelectorAll('input[name="theme"]')) input.checked = input.value === theme;
+}
+function savedTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (THEMES.includes(saved)) return saved;
+  } catch (e) { /* keep System */ }
+  return document.documentElement.dataset.theme || "system";
+}
+applyTheme(savedTheme());
+for (const input of document.querySelectorAll('input[name="theme"]')) {
+  input.addEventListener("change", () => { if (input.checked) applyTheme(input.value); });
+}
+
 /* ------------------------------------------------------------------ routing */
 const pages = ["events", "event", "people", "cameras", "logs", "analytics", "settings"];
 const onShow = {};
