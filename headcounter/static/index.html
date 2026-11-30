@@ -4,6 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Headcounter</title>
+<script>
+/* Apply the saved appearance before the first paint. System leaves the OS preference in charge. */
+(function () {
+  var theme = "system";
+  try {
+    var saved = localStorage.getItem("headcounter-theme");
+    if (saved === "light" || saved === "dark" || saved === "system") theme = saved;
+  } catch (e) { /* private mode: keep System */ }
+  document.documentElement.setAttribute("data-theme", theme);
+})();
+</script>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -213,6 +224,17 @@
     <!-- Settings -->
     <section class="page" id="page-settings" hidden>
       <header class="page-head"><h1>Settings</h1></header>
+      <div class="card">
+        <fieldset class="theme-pick" aria-describedby="theme-note">
+          <legend>Appearance</legend>
+          <p class="muted" id="theme-note">Light, dark, or match this computer.</p>
+          <div class="theme-options">
+            <label class="theme-opt"><input type="radio" name="theme" value="light"><span>Light</span></label>
+            <label class="theme-opt"><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+            <label class="theme-opt"><input type="radio" name="theme" value="system"><span>System</span></label>
+          </div>
+        </fieldset>
+      </div>
       <div class="card"><h2 class="card-title">Current settings</h2><table class="kv" id="settings-table"></table></div>
       <div class="card help">
         <h2 class="card-title">Changing settings</h2>

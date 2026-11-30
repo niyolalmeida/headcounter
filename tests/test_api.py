@@ -41,6 +41,7 @@ def test_page_is_utf8_with_style_and_script_inlined(client):
     assert "◉" in html and "â" not in html  # no cp1252 garbling
     assert "<style>" in html and 'href="app.css"' not in html
     assert "pollLive()" in html and 'src="app.js"' not in html
+    assert 'name="theme"' in html and "headcounter-theme" in html and 'data-theme' in html
     for name, kind in (("app.css", "text/css"), ("app.js", "text/javascript")):
         f = client.get(f"/static/{name}", auth=("admin", "secret"))
         assert f.headers["content-type"] == kind + "; charset=utf-8" and f.headers["x-content-type-options"] == "nosniff"

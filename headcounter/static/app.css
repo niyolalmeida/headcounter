@@ -20,17 +20,29 @@
   /* 12, 14, 16, 20, 24, 32, 48, 72, 104 */
   --text-xs:0.75rem; --text-sm:0.875rem; --text-base:1rem; --text-md:1.25rem; --text-lg:1.5rem;
   --text-xl:2rem; --text-2xl:3rem; --text-3xl:4.5rem; --text-4xl:6.5rem;
+  color-scheme:light;
+  /* Paper surfaces. The accent is the same forest green in both themes;
+     dark uses the lighter tint so it stays readable on the dark paper. */
   --bg:#f3f0e8; --card:#fbf9f4; --ink:#1c1916; --muted:#5f584f; --accent:#1a4336; --on-accent:#f4f1ea;
   --warn:#b54708; --danger:#b42318; --line:#ddd4c6; --shift:#e3d9c8;
+  --banner-bg:#fff4e5; --banner-ink:#5c3300; --banner-line:#f5b041;
   --side:#1c1916; --side-ink:#d4cdc2; --side-active:#2c2824;
-  /* CCTV (always dark) */
+  /* Cameras page stays a dark video wall in every theme. */
   --cc-bg:#0b0d10; --cc-panel:#14171c; --cc-panel2:#1b1f26; --cc-line:#262b33; --cc-ink:#e8eaed; --cc-muted:#8b93a1;
   --online:#2ecc71; --offline:#ef4444; --connecting:#f5b041; --disabled:#6b7280;
 }
+:root[data-theme="dark"] {
+  color-scheme:dark;
+  --bg:#141210; --card:#1e1b17; --ink:#f3f0e8; --muted:#b3a89c; --accent:#6eaa90; --on-accent:#141210;
+  --warn:#f79009; --danger:#f97066; --line:#3a342c; --shift:#221e1a;
+  --banner-bg:#3a2e22; --banner-ink:#f3e6d0; --banner-line:#f5b041;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme:dark;
     --bg:#141210; --card:#1e1b17; --ink:#f3f0e8; --muted:#b3a89c; --accent:#6eaa90; --on-accent:#141210;
     --warn:#f79009; --danger:#f97066; --line:#3a342c; --shift:#221e1a;
+    --banner-bg:#3a2e22; --banner-ink:#f3e6d0; --banner-line:#f5b041;
   }
 }
 * { box-sizing:border-box; }
@@ -109,8 +121,9 @@ select, input[type=search], input[type=text], input[type=number], input:not([typ
 .bar { height:10px; border-radius:5px; background:var(--accent); }
 .error { color:var(--danger); font-size:13px; min-height:1em; }
 
-/* Cameras page: dark surveillance style */
-.page.cctv { background:var(--cc-bg); color:var(--cc-ink); max-width:none; min-height:100vh; }
+/* Cameras page stays dark in Light, Dark, and System. The video wall and
+   detection overlays use --cc-* so a light dashboard does not wash out the picture. */
+.page.cctv { background:var(--cc-bg); color:var(--cc-ink); color-scheme:dark; max-width:none; min-height:100vh; }
 .cctv .muted { color:var(--cc-muted); }
 .cctv select, .cctv .btn:not(.primary) { background:var(--cc-panel2); color:var(--cc-ink); border-color:var(--cc-line); }
 .legend { font-size:12px; padding:0 0 12px; line-height:1.5; }
@@ -412,7 +425,23 @@ a.btn { text-decoration:none; display:inline-block; }
 .ev-status.running { background:var(--online); color:#05210f; border-color:var(--online); }
 .ev-status.setup { color:var(--warn); border-color:var(--warn); }
 .mono { font-family:ui-monospace, Consolas, monospace; }
-.banner { background:#fff4e5; color:#5c3300; border:1px solid #f5b041; border-radius:10px; padding:10px 14px; margin-bottom:12px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:14px; }
+.banner { background:var(--banner-bg); color:var(--banner-ink); border:1px solid var(--banner-line); border-radius:10px; padding:10px 14px; margin-bottom:12px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:14px; }
+.theme-pick { border:0; margin:0; padding:0; min-inline-size:0; }
+.theme-pick legend { padding:0; margin:0 0 6px; font-size:15px; font-weight:600; }
+.theme-pick .muted { margin:0 0 12px; }
+.theme-options { display:flex; flex-wrap:wrap; gap:8px; }
+.theme-opt {
+  position:relative; display:inline-flex; align-items:center; justify-content:center;
+  min-height:40px; min-width:5.5rem; padding:8px 16px;
+  border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink);
+  font-weight:600; cursor:pointer;
+}
+.theme-opt input {
+  position:absolute; inset:0; margin:0; opacity:0; cursor:pointer;
+}
+.theme-opt:hover { border-color:var(--accent); }
+.theme-opt:has(input:checked) { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
+.theme-opt:has(input:focus-visible) { outline:2px solid var(--ink); outline-offset:3px; }
 .role-pick { border:1px solid var(--line); border-radius:10px; padding:10px; display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:0; }
 .role-pick legend { font-size:13px; font-weight:600; padding:0 4px; }
 .role-opt { border:1px solid var(--line); border-radius:8px; padding:10px; cursor:pointer; display:grid !important; grid-template-columns:auto 1fr; column-gap:8px; row-gap:2px; align-items:center; }
