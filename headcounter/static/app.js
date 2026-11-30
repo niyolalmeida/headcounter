@@ -107,7 +107,7 @@ function renderEventList() {
   const box = $("event-list"); box.innerHTML = "";
   if (!evs.list.length) {
     const e = el("div", "empty");
-    e.append(el("h2", null, "No events yet"), el("p", null, "Click “+ CREATE NEW EVENT”, enter the event name and host, then add the cameras."));
+    e.append(el("h2", null, "No events yet"), el("p", null, "Click “Create new event”, enter the event name and host, then add the cameras."));
     box.append(e); $("event-form").hidden = false; return;
   }
   for (const ev of evs.list) {
@@ -168,7 +168,7 @@ $("event-form").addEventListener("submit", async (e) => {
     location.href = eventUrl(ev.slug, "cameras");
   } catch (err) {
     $("event-error").textContent = err.message;
-    btn.disabled = false; btn.textContent = "CREATE EVENT";
+    btn.disabled = false; btn.textContent = "Create event";
   }
 });
 function renderEventHeader() {
@@ -528,7 +528,7 @@ function buildTiles() {
     const p = el("p", null, "Connect your first CCTV camera:"); box.append(p);
     const ol = el("ol");
     for (const step of [
-      "Click “+ ADD CAMERA”.",
+      "Click “Add camera”.",
       "Give it a name (e.g. Main entrance) and paste the camera's RTSP link, e.g. rtsp://user:password@192.168.1.64:554/Streaming/Channels/102 (Hikvision sub-stream) or rtsp://user:password@192.168.1.108:554/cam/realmonitor?channel=1&subtype=1 (Dahua).",
       "Click “Test connection”. You should see a picture from the camera.",
       "Choose the role: ENTRY for the door people come in by, EXIT for the way out, MONITORING for the hall, buffet or stage.",
@@ -536,7 +536,7 @@ function buildTiles() {
       "Start the event. Cameras connect within a few seconds and show live person boxes while the camera processor runs (hc start).",
     ]) ol.append(el("li", null, step));
     box.append(ol);
-    const b = el("button", "btn primary big-btn", "+ ADD CAMERA"); b.type = "button"; b.onclick = () => openCameraDialog(null);
+    const b = el("button", "btn primary big-btn", "Add camera"); b.type = "button"; b.onclick = () => openCameraDialog(null);
     box.append(b); grid.append(box);
     return;
   }
@@ -654,7 +654,7 @@ function drawOverlay(id) {
   }
   if (!meta || !$("show-boxes").checked) return;
   if (Date.now() / 1000 - meta.rx > 2.5) return;  // stale: no fresh boxes (camera stalled)
-  ctx.font = "600 12px ui-monospace, Consolas, monospace"; ctx.textBaseline = "top";
+  ctx.font = "600 12px \"IBM Plex Mono\", ui-monospace, Consolas, monospace"; ctx.textBaseline = "top";
   for (const p of meta.people) {
     const [x1, y1, x2, y2] = p.box;
     const x = ox + x1 * dw, y = oy + y1 * dh, w = (x2 - x1) * dw, h = (y2 - y1) * dh;

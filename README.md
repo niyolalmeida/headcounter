@@ -68,8 +68,8 @@ weddings and events.
 ### Events
 
 Each wedding or function is an **event**, created on the website's home page
-(**All events** → **+ CREATE NEW EVENT** → Event Name, Event Host →
-**CREATE EVENT**). It gets a permanent **Event ID** such as
+(**All events** → **Create new event** → Event Name, Event Host →
+**Create event**). It gets a permanent **Event ID** such as
 `sharma-wedding-3f9a`, a database row, and its own folder
 `data/events/<Event ID>/People/`. A double click or a retried request never
 creates two events (each form sends a request id; the database has a unique
@@ -97,7 +97,7 @@ under "More" **Detection Logs** and **Analytics**.
 * **Cameras** shows every camera in a grid (or one at a time, or full
   screen) with its live video, status (ONLINE / CONNECTING / OFFLINE /
   DISABLED), FPS, people in view, and an overlay box per person.
-* Cameras are added (**+ ADD CAMERA**), tested, edited, switched on/off and
+* Cameras are added (**Add camera**), tested, edited, switched on/off and
   removed there, per event. They are saved in PostgreSQL (table `cameras`);
   the processor picks up changes within 2 seconds, without a restart. Each
   camera has a name, an RTSP link, a **role**, and can have processing or AI
@@ -315,7 +315,7 @@ PostgreSQL (updated every few seconds).
    `/opt/headcounter/models/osnet_x1_0_msmt17.pth`. Without it, a simpler
    colour-based outfit match is used.
 4. **For each event**, open the dashboard, click **All events** →
-   **+ CREATE NEW EVENT**, enter the name and host, then **+ ADD CAMERA**
+   **Create new event**, enter the name and host, then **Add camera**
    for each camera (name, RTSP link, role, **Test connection**, drag the line
    for ENTRY/EXIT, Save) and press **Start event**. Nothing to edit in
    `.env` and no restart.

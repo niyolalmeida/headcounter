@@ -46,13 +46,13 @@ Lost the password? See "Forgot the dashboard password" below.
 
 Everything is done on the website; you never edit a file.
 
-1. Click **All events** in the left menu, then **+ CREATE NEW EVENT**.
+1. Click **All events** in the left menu, then **Create new event**.
    Enter the **Event Name** (e.g. `Sharma Wedding`) and **Event Host**
-   (e.g. `Sharma family`) and click **CREATE EVENT**. The event gets a
+   (e.g. `Sharma family`) and click **Create event**. The event gets a
    permanent Event ID (e.g. `sharma-wedding-3f9a`) and the Cameras page
    opens. (Upgraded from an older version? Your old cameras are already
    in an event: open it from **All events**.)
-2. Click **+ ADD CAMERA**.
+2. Click **Add camera**.
 3. **Camera name**: e.g. `Main entrance`. **Location / zone**: e.g. `Gate 1`.
 4. **Camera link (RTSP)**: paste your link, e.g.
    `rtsp://USER:PASSWORD@CAMERA-IP:554/Streaming/Channels/102`.
