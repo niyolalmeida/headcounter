@@ -309,12 +309,19 @@ a.btn { text-decoration:none; display:inline-block; }
   display:grid; grid-template-columns:minmax(0,1.45fr) minmax(16rem,22rem);
   column-gap:4rem; align-items:start; padding-top:2.75rem; padding-bottom:0.5rem;
 }
-#page-event .count-pick { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 1.25rem; }
+#page-event .guest-lead { container-type:inline-size; }
+#page-event .count-pick {
+  display:grid; grid-template-columns:1fr 1fr; gap:8px;
+  width:max-content; margin:0 0 1.25rem;
+}
 #page-event .count-opt {
-  position:relative; display:inline-flex; align-items:center; justify-content:center;
-  min-height:36px; padding:6px 12px;
+  position:relative; display:flex; align-items:center; justify-content:center;
+  box-sizing:border-box; width:100%; min-height:36px; padding:8px 14px;
   border:1px solid var(--line); border-radius:4px; background:transparent; color:var(--ink);
-  font-size:var(--text-sm); font-weight:600; cursor:pointer;
+  font-size:var(--text-sm); font-weight:600; line-height:1.2; text-align:center; white-space:nowrap; cursor:pointer;
+}
+@container (max-width: 20rem) {
+  #page-event .count-pick { grid-template-columns:1fr; }
 }
 #page-event .count-opt input { position:absolute; inset:0; margin:0; opacity:0; cursor:pointer; }
 #page-event .count-opt:hover { border-color:var(--accent); }
