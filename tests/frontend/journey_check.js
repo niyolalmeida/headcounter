@@ -45,10 +45,10 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: `$
   });
   page.on("websocket", (ws) => ws.on("framereceived", (f) => { if (secrets.some((s) => String(f.payload).includes(s))) leaks.push(ws.url()); }));
 
-  // 54. Events home page with + CREATE NEW EVENT and the list of events.
+  // 54. Events home page with Create new event and the list of events.
   await page.goto(`${BASE}/#events`);
   await page.waitForSelector("#page-events:not([hidden])");
-  check(await page.isVisible("text=+ CREATE NEW EVENT"), "54 events home page shows + CREATE NEW EVENT");
+  check(await page.isVisible("text=Create new event"), "54 events home page shows Create new event");
   const before = await page.$$eval(".event-card", (c) => c.length);
   await shot(page, "g54-events");
 
@@ -76,7 +76,7 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: `$
   for (let i = 0; i < 3; i++) {
     const [camName, role] = plan[i];
     await page.click("#add-camera");
-    check(await page.isVisible("text=+ ADD CAMERA"), `57 + ADD CAMERA button (camera ${i + 1})`);
+    check(await page.isVisible("text=Add camera"), `57 Add camera button (camera ${i + 1})`);
     await page.fill("#cam-form input[name=name]", camName);
     if (i === 0) {
       await page.fill("#cam-form input[name=source]", "192.168.1.64/stream");
