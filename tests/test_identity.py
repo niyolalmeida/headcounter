@@ -2,7 +2,9 @@
 
 Covers the duplicate scenarios: one person seen for a long time, walking
 past again, another camera, leaving and returning, two people together,
-two cameras at once, uncertain matches, track number changes, restarts.
+two cameras at once, uncertain matches, track number changes, restarts,
+similar wedding outfits, one person from a group seen later, monitoring
+cameras only, and a short occlusion.
 """
 
 import numpy as np
@@ -239,3 +241,79 @@ def test_two_look_alikes_in_one_frame_after_a_restart_are_sorted_out():
         for tid, look in ((7, a), (8, b)):
             got[tid] = r2.observe("hall", tid, 100 + i * 0.2, appearance=near(look, 0.01, 50 + tid * 20 + i), visible={7, 8})
     assert (got[7], got[8]) == (pa, pb)
+
+
+def test_similar_wedding_outfits_keep_separate_ids_or_go_to_review():
+    """Suits and sarees that are only alike: distinguishable guests stay
+    separate across cameras; a look that sits between them is review, not a merge."""
+    _, r = make()
+    cream = unit(70)
+    ivory = mix(cream, unit(71), 0.50)
+    gold = mix(cream, unit(72), 0.55)
+    ids = [
+        walk(r, "entrance", 1, 0.0, cream, seed=1),
+        walk(r, "hall", 2, 40.0, ivory, seed=2),
+        walk(r, "buffet", 3, 80.0, gold, seed=3),
+    ]
+    r.end_stale_tracks(110.0)
+    assert len(set(ids)) == 3 and r.unique_count == 3
+    again = [
+        walk(r, "stage", 11, 130.0, cream, seed=4),
+        walk(r, "gate", 12, 160.0, ivory, seed=5),
+        walk(r, "porch", 13, 190.0, gold, seed=6),
+    ]
+    assert again == ids
+    r.end_stale_tracks(400.0)
+    # Closer than "new", not close enough to trust: review, still three guests.
+    lookalike = mix(cream, unit(73), 0.70)
+    assert walk(r, "entrance", 20, 420.0, lookalike, noise=0.02) is None
+    d = r.pop_decision("entrance", 20)
+    assert d["result"] == "uncertain" and d["person_id"] is None
+    assert r.unique_count == 3
+
+
+def test_one_of_a_group_seen_alone_later_matches_their_own_id():
+    _, r = make()
+    looks = [unit(80 + i) for i in range(4)]
+    visible = {1, 2, 3, 4}
+    ids = {}
+    for i in range(15):
+        t = i * 0.2
+        for tid, look in zip(visible, looks):
+            ids[tid] = r.observe("entrance", tid, t, appearance=near(look, 0.2, tid * 100 + i), visible=visible)
+    assert set(ids) == visible and len(set(ids.values())) == 4
+    r.end_stale_tracks(100.0)
+    alone = walk(r, "hall", 9, 200.0, looks[2], seed=9)
+    assert alone == ids[3]
+    assert r.unique_count == 4
+
+
+def test_monitoring_cameras_only_still_give_a_stable_id():
+    """Seen in the hall and at the buffet, never at a door: one guest ID.
+    Assigning that ID is not an entry."""
+    from headcounter.counting import PersonBook
+
+    _, r = make()
+    r.set_camera_role("hall", "monitoring")
+    r.set_camera_role("buffet", "monitoring")
+    look = unit(90)
+    a = walk(r, "hall", 1, 0.0, look, seed=1)
+    r.end_stale_tracks(30.0)
+    b = walk(r, "buffet", 4, 60.0, look, seed=2)
+    assert a == b == "GUEST_001" and r.unique_count == 1
+    book = PersonBook()
+    assert book.entries == 0 and book.inside == 0
+    assert book.seen_inside(a, 60.0) is True
+    assert book.entries == 0 and book.inside == 1
+
+
+def test_short_occlusion_on_the_same_or_another_camera_keeps_the_id():
+    _, r = make()
+    look = unit(91)
+    a = walk(r, "entrance", 1, 0.0, look, box=(0.40, 0.20, 0.55, 0.90), seed=1)
+    # Track ends; 1.5 s later a new track starts in the same spot.
+    b = walk(r, "entrance", 8, 3.7, look, box=(0.42, 0.21, 0.56, 0.91), seed=2)
+    assert a == b == "GUEST_001"
+    # A few seconds after that, the same clear look on another camera.
+    c = walk(r, "hall", 3, 8.5, look, seed=3)
+    assert c == a and r.unique_count == 1

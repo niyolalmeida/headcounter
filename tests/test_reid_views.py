@@ -89,6 +89,45 @@ def test_gallery_keeps_views_from_every_camera():
     assert g.cameras_of("GUEST_001") == {} and len(g) == 0
 
 
+def test_a_full_gallery_still_matches_a_third_camera_and_keeps_earlier_views():
+    """Entrance and hall already hold their full share of views. A clear
+    look from the buffet still finds that guest, and does not drop the
+    earlier cameras' views."""
+    g = Gallery(max_per_person=48, diversity=0.95, per_camera=8)
+    base = unit(70)
+    early = mix(base, unit(80), 0.88)
+    assert g.add("GUEST_001", early, "entrance")
+    for cam, seed0 in (("entrance", 0), ("hall", 20)):
+        for i in range(12):
+            g.add("GUEST_001", mix(base, unit(81 + seed0 + i), 0.88), cam)
+    assert g.cameras_of("GUEST_001") == {"entrance": 8, "hall": 8}
+    assert g.best_for(early, "GUEST_001") > 0.99
+    pid, sim = g.best(near(base, 0.02, 1))
+    assert pid == "GUEST_001" and sim >= 0.78
+    assert g.add("GUEST_001", mix(base, unit(200), 0.86), "buffet")
+    assert g.cameras_of("GUEST_001") == {"entrance": 8, "hall": 8, "buffet": 1}
+    assert g.best(near(base, 0.02, 2))[0] == "GUEST_001"
+
+
+def test_many_stored_views_do_not_stop_a_later_camera_matching():
+    r = resolver()
+    base = unit(71)
+    first = track(r, "entrance", 1, 0.0, base, noise=0.02)
+    r.end_stale_tracks(20.0)
+    for i in range(10):
+        look = mix(base, unit(100 + i), 0.86)
+        assert track(r, "entrance", 10 + i, 40.0 + i * 30, look, noise=0.01, seed=i) == first
+        r.end_stale_tracks(40.0 + i * 30 + 20)
+    entrance_views = r.gallery.cameras_of(first)["entrance"]
+    assert 1 < entrance_views <= 8
+    # A different angle, still clearly this guest, and not a copy of a stored view.
+    buffet_look = mix(base, unit(250), 0.86)
+    assert track(r, "buffet", 99, 500.0, buffet_look, noise=0.01) == first
+    assert r.gallery.cameras_of(first)["entrance"] == entrance_views
+    assert r.gallery.cameras_of(first)["buffet"] == 1
+    assert r.unique_count == 1
+
+
 def test_views_are_saved_with_their_camera_and_restored():
     store = MemoryStore()
     r = IdentityResolver(store, min_track_frames=6, min_track_seconds=0.5, min_samples=3)

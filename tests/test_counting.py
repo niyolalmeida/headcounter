@@ -89,6 +89,63 @@ def test_person_book_restore_and_merge():
 
 
 
+def test_two_people_through_the_door_a_second_apart_are_both_entries():
+    gate = LineCounter((0.0, 0.5), (1.0, 0.5), in_side="right", confirm_frames=3)
+    assert feed(gate, 1, [0.30, 0.30, 0.30, 0.70, 0.70, 0.70], 0.0) == ["in"]
+    assert feed(gate, 2, [0.30, 0.30, 0.30, 0.70, 0.70, 0.70], 1.5) == ["in"]
+    assert gate.count_in == 2
+    book = PersonBook(debounce_seconds=20)
+    assert book.crossing("GUEST_001", "in", 1.0) == "confirmed"
+    assert book.crossing("GUEST_002", "in", 2.5) == "confirmed"
+    assert (book.entries, book.inside) == (2, 2)
+
+
+def test_a_quick_reversal_counts_but_the_same_direction_twice_does_not():
+    gate = LineCounter((0.0, 0.5), (1.0, 0.5), in_side="right", confirm_frames=3)
+    assert feed(gate, 1, [0.30, 0.30, 0.30, 0.70, 0.70, 0.70], 0.0) == ["in"]
+    assert feed(gate, 1, [0.30, 0.30, 0.30], 2.0) == ["out"]
+    book = PersonBook(debounce_seconds=20)
+    assert book.crossing("GUEST_001", "in", 0.0) == "confirmed"
+    assert book.crossing("GUEST_001", "out", 1.5) == "confirmed"  # real turnaround inside the debounce
+    assert book.crossing("GUEST_001", "out", 2.2) == "ignored"    # the same walk seen twice
+    assert (book.entries, book.exits) == (1, 1)
+    assert book.get("GUEST_001").status == "exited"
+
+
+def test_walking_along_the_line_then_crossing_is_one_entry():
+    gate = LineCounter((0.0, 0.5), (1.0, 0.5), in_side="right", confirm_frames=3)
+    # Beside the line, moving across the frame, then one step through it.
+    path = [(x, 0.40) for x in (0.10, 0.25, 0.40, 0.55, 0.70, 0.85)]
+    path += [(0.80, 0.70), (0.70, 0.72), (0.60, 0.75)]
+    got = []
+    for i, foot in enumerate(path):
+        hit = gate.update(1, foot, float(i))
+        if hit:
+            got.append(hit)
+    assert got == ["in"] and gate.count_in == 1 and gate.count_out == 0
+
+
+def test_first_seen_inside_is_not_an_entry_until_a_hall_camera_sees_them():
+    gate = LineCounter((0.0, 0.5), (1.0, 0.5), in_side="right", confirm_frames=3)
+    assert feed(gate, 1, [0.80, 0.85, 0.90, 0.88]) == []
+    book = PersonBook(debounce_seconds=20)
+    assert book.entries == 0 and book.inside == 0
+    assert book.seen_inside("GUEST_001", 5.0) is True
+    assert book.entries == 0 and book.inside == 1
+    assert book.get("GUEST_001").status == "inside"
+
+
+def test_two_entry_cameras_seeing_one_walk_confirm_one_entry():
+    main = LineCounter((0.0, 0.5), (1.0, 0.5), in_side="right", confirm_frames=3)
+    side = LineCounter((0.0, 0.5), (1.0, 0.5), in_side="right", confirm_frames=3)
+    assert feed(main, 4, [0.30, 0.30, 0.30, 0.70, 0.70, 0.70], 0.0) == ["in"]
+    assert feed(side, 9, [0.30, 0.30, 0.30, 0.70, 0.70, 0.70], 1.0) == ["in"]
+    book = PersonBook(debounce_seconds=20)
+    assert book.crossing("GUEST_001", "in", 3.0) == "confirmed"
+    assert book.crossing("GUEST_001", "in", 4.0) == "ignored"
+    assert (book.entries, book.inside) == (1, 1)
+
+
 def test_zones():
     square = [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5), (0.0, 0.5)]
     assert point_in_polygon((0.25, 0.25), square)
