@@ -150,7 +150,11 @@ No. Everything uses pretrained models:
 | Follow a person within a camera | **ByteTrack** | No (not a learned model) |
 | Recognise the same person again (body and clothing) | **OSNet** person re-ID (MSMT17 weights) | No |
 
-No face recognition is used. Without OSNet installed, a colour-histogram
+OSNet is built in (`headcounter/osnet.py`, PyTorch): only its weights file
+is needed, in the `models` folder (any `osnet*.pth` file there is found, e.g.
+the long file name from the torchreid model zoo; MSMT17 `osnet_x1_0` is
+preferred). The startup log says which matcher is running.
+No face recognition is used. Without the OSNet weights, a colour-histogram
 match of head, upper body and lower body is used instead; it works, but it
 is noticeably less accurate (people in similar colours are more often sent
 to review), so install OSNet and its weights for real events.
@@ -309,7 +313,7 @@ PostgreSQL (updated every few seconds).
    pretrained models, creates the database, copies the app to
    `/opt/headcounter`, and installs services that start at boot. It prints
    the dashboard password at the end (also saved in `/opt/headcounter/.env`).
-3. **Download the OSNet outfit weights** (one time). Open the
+3. **Download the OSNet outfit weights** (one time; the torchreid package is not needed). Open the
    [torchreid model zoo](https://kaiyangzhou.github.io/deep-person-reid/MODEL_ZOO),
    under "Same-domain ReID" / MSMT17 download **osnet_x1_0**, and save it as
    `/opt/headcounter/models/osnet_x1_0_msmt17.pth`. Without it, a simpler
@@ -545,7 +549,8 @@ headcounter/
   event_registry.py  events: create (idempotent), list, start/stop
   events_api.py  Events page API
   ingest.py      camera threads, reconnects, video replay
-  models.py      YOLO11 + ByteTrack, OSNet body re-ID (pretrained)
+  models.py      YOLO11 + ByteTrack, OSNet body re-ID (pretrained), weights lookup
+  osnet.py       OSNet network (plain PyTorch, adapted from torchreid, MIT)
   identity.py    unique IDs, duplicate avoidance, merges
   counting.py    line crossings (ENTRY/EXIT), per-guest debounce, zones
   photos.py      best photo per guest per camera

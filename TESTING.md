@@ -177,6 +177,28 @@ replayed later without walking again:
 .\hc reid-test --videos entry=data\reid_tests\<time>\clips\1_<id>.mp4 hall=... buffet=... exit=...
 ```
 
+### 9. Is OSNet running? Two-camera replay check
+
+1. `.\hc logs` right after `.\hc restart`. The first lines say which matcher runs:
+   `unique-person matching: OSNet (C:\...\models\osnet_x1_0_msmt17.pth) | same guest >= 0.70 | new guest < 0.55 | ...`
+   If it says `color` and `NOT OSNet`, the line before it gives the reason
+   (usually: no weights file in the `models` folder). Any `osnet*.pth` file
+   there is found; the torchreid package is not needed any more.
+2. Every guest decision is in the log, with the score and the thresholds, e.g.
+   `re-id hall track #4: MATCHED GUEST_001 | closest GUEST_001 similarity 0.839 | CROSS-CAMERA: closest guest last seen on entrance 17 s earlier, in transit | thresholds same >= 0.7, in transit >= 0.632, new < 0.55`.
+   A `NEW` with a cross-camera note and a low score is the case to look at.
+3. Two-camera replay: record ~20 seconds of one person on the entrance camera
+   and then on the hall camera (or use the clips that `hc reid-test --record`
+   saved), then:
+   ```
+   .\hc reid-test --videos entry=entrance.mp4 hall=hall.mp4
+   ```
+   PASS means the hall camera recognised the same guest (one guest, photos
+   from both cameras in his folder). The report shows the similarity for each
+   decision. For a second check, use a clip of a *different* person on the
+   hall camera: that must FAIL at the hall step (new guest or review, never
+   merged).
+
 ### Quick test with a phone video (no camera needed)
 
 1. Record 30–60 seconds on your phone, held still in landscape, pointing

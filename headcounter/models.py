@@ -10,9 +10,10 @@ Graphics cards (DEVICE setting):
   e.g. Radeon RX 570); tracking uses supervision's ByteTrack.
 * No usable GPU: DEVICE=cpu.
 
-No face recognition is used. Body re-identification: OSNet (torchreid)
-when installed, otherwise colour histograms of the head, upper and lower
-body (weaker, but it keeps the system working).
+No face recognition is used. Body re-identification: OSNet (network in
+osnet.py, plain PyTorch, trained weights file in the models folder),
+otherwise colour histograms of the head, upper and lower body (much weaker,
+but it keeps the system working).
 
 Heavy libraries are imported lazily so tests and tools run without a GPU.
 """
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -195,35 +197,76 @@ def make_tracker(model_path: str, device: str, confidence: float):
 REID_DEFAULTS = {"osnet": (0.70, 0.55), "color": (0.84, 0.72)}
 
 
+def find_osnet_weights(explicit: str = "", models_dir: str = "models") -> str:
+    """The OSNet weights file to use: OSNET_WEIGHTS if that file exists,
+    otherwise any OSNet .pth file in the models folder (the file names from
+    the torchreid model zoo are long, e.g.
+    osnet_x1_0_msmt17_256x128_amsgrad_ep150_..._flip.pth). MSMT17-trained
+    and full-size (x1_0) weights are preferred. "" if none."""
+    if explicit and Path(explicit).is_file():
+        return explicit
+    dirs = []
+    for d in (Path(explicit).parent if explicit else None, Path(models_dir) if models_dir else None, Path("models")):
+        if d is not None and d.is_dir() and d.resolve() not in [x.resolve() for x in dirs]:
+            dirs.append(d)
+    found = [f for d in dirs for f in d.iterdir()
+             if f.is_file() and "osnet" in f.name.lower() and f.name.lower().endswith((".pth", ".pth.tar", ".pt"))
+             and "ain" not in f.name.lower().replace("train", "")]
+    if not found:
+        return ""
+    found.sort(key=lambda f: ("msmt" in f.name.lower(), "x1_0" in f.name.lower(), f.stat().st_size), reverse=True)
+    return str(found[0])
+
+
 class OutfitEmbedder:
-    """Body-appearance re-identification vector for one person crop."""
+    """Body-appearance re-identification vector for one person crop.
 
-    def __init__(self, device: str, weights: str = ""):
-        self._extractor = None
+    OSNet when its weights file is found (and PyTorch is installed, which it
+    is with the person detector); otherwise the colour fallback. `kind` says
+    which ("osnet" or "color") and `why` explains a fallback."""
+
+    MEAN = np.array([0.485, 0.456, 0.406], np.float32)
+    STD = np.array([0.229, 0.224, 0.225], np.float32)
+
+    def __init__(self, device: str, weights: str = "", models_dir: str = "models"):
+        self._model = None
+        self._torch = None
         self.kind = "color"
+        self.weights = ""
+        self.why = ""
+        path = find_osnet_weights(weights, models_dir)
+        if not path:
+            self.why = (f"no OSNet weights file found (OSNET_WEIGHTS={weights or 'not set'}, models folder "
+                        f"{models_dir}); put osnet_x1_0_msmt17.pth in the models folder")
+            log.warning("OSNet unavailable: %s. Using colour-histogram body matching (much less accurate)", self.why)
+            return
         try:
-            from torchreid.utils import FeatureExtractor  # type: ignore
+            import torch
 
-            import os
+            from . import osnet
 
-            path = weights if weights and os.path.exists(weights) else ""
-            if not path:
-                log.warning("OSNet weights not found (%s); using ImageNet weights - accuracy will be lower", weights)
-            torch_device = device if device.startswith("cuda") else "cpu"  # AMD: OSNet runs on the CPU
-            self._extractor = FeatureExtractor(model_name="osnet_x1_0", model_path=path, device=torch_device)
-            self.kind = "osnet"
-            log.info("person re-identification: OSNet%s", "" if path else " (ImageNet weights)")
+            self._device = device if device.startswith("cuda") and torch.cuda.is_available() else "cpu"
+            self._model = osnet.load(path, device=self._device)  # AMD/DirectML: OSNet runs on the CPU
+            self._torch = torch
+            self.kind, self.weights = "osnet", path
+            log.info("person re-identification: OSNet (%s) from %s on %s", osnet.arch_from_filename(Path(path).name),
+                     path, self._device)
         except Exception as exc:  # noqa: BLE001
-            log.warning("OSNet unavailable (%s); using colour-histogram body matching (less accurate)", exc)
+            self._model = None
+            self.why = f"could not load OSNet from {path}: {exc}"
+            log.warning("OSNet unavailable: %s. Using colour-histogram body matching (much less accurate)", self.why)
 
     def __call__(self, person_crop: np.ndarray) -> np.ndarray:
-        if self._extractor is not None:
-            import cv2
+        if self._model is None:
+            return color_histogram_embedding(person_crop)
+        import cv2
 
-            rgb = cv2.cvtColor(person_crop, cv2.COLOR_BGR2RGB)
-            feat = self._extractor([rgb])[0].cpu().numpy()
-            return feat.astype(np.float32)
-        return color_histogram_embedding(person_crop)
+        rgb = cv2.cvtColor(cv2.resize(person_crop, (128, 256), interpolation=cv2.INTER_LINEAR), cv2.COLOR_BGR2RGB)
+        x = (rgb.astype(np.float32) / 255.0 - self.MEAN) / self.STD
+        t = self._torch.from_numpy(np.ascontiguousarray(x.transpose(2, 0, 1)[None])).to(self._device)
+        with self._torch.no_grad():
+            feat = self._model(t)[0].cpu().numpy()
+        return feat.astype(np.float32)
 
 
 GREY_BINS, HUE_BINS, SAT_BINS, VAL_BINS = 8, 12, 3, 3

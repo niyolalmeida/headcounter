@@ -9,6 +9,6 @@ onnxruntime-gpu>=1.17 ; platform_machine == "x86_64"
 supervision>=0.25,<0.27   # ByteTrack for the AMD/DirectML path
 onnx
 onnxslim
-# OSNet body/clothing re-ID (no face recognition). Strongly recommended:
-# without it a weaker colour-based fallback is used.
-torchreid @ git+https://github.com/KaiyangZhou/deep-person-reid.git
+# OSNet body/clothing re-ID (no face recognition) is built in (headcounter/osnet.py,
+# PyTorch from ultralytics): only the weights file is needed, in the models folder
+# (osnet_x1_0_msmt17.pth). The torchreid package is no longer needed.

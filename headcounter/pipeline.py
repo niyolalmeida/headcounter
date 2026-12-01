@@ -224,8 +224,15 @@ class Processor:
             min_samples=settings.min_track_samples,
             transition_seconds=settings.transition_seconds,
         )
-        log.info("unique-person matching: %s, same guest >= %.2f, new guest < %.2f, in between = review",
-                 kind, self.resolver.match_threshold, self.resolver.new_threshold)
+        r = self.resolver
+        source = getattr(outfit_embedder, "weights", "") or getattr(outfit_embedder, "why", "")
+        log.info("unique-person matching: %s%s | same guest >= %.2f | new guest < %.2f | in between = review | "
+                 "guest just seen on another camera (within %ds): accepted from %.3f if %.2f ahead of the next",
+                 "OSNet" if kind == "osnet" else kind, f" ({source})" if source else "", r.match_threshold,
+                 r.new_threshold, int(r.transition_seconds), r.transit_floor, r.transit_margin)
+        if kind != "osnet":
+            log.warning("re-identification is using the %s fallback, NOT OSNet: the same person on two cameras is "
+                        "often taken for two guests. Fix: put osnet_x1_0_msmt17.pth in the models folder", kind)
         self.photos = BestShotKeeper(self.storage, settings.photo_min_height_px, settings.photo_replace_margin,
                                      per_camera=settings.photos_per_camera, min_gap_seconds=settings.photo_min_gap_seconds)
         self.colour = CameraColour(settings.colour_correction)
@@ -491,6 +498,7 @@ class Processor:
     def _on_decision(self, st: _CamState, camera_id: str, d, info: _TrackInfo, td: _TrackData, dec: dict, now: float) -> None:
         tr = self.resolver.track(camera_id, d.track_id)
         result = dec["result"]
+        log.info("re-id %s", describe_decision(camera_id, d.track_id, dec))
         info.match = result
         info.similarity = dec.get("similarity")
         if result == "uncertain":
@@ -683,6 +691,28 @@ class Processor:
             self._expire_tracks(cid, now)
         cutoff = now - 3600
         self._last_sighting = {k: v for k, v in self._last_sighting.items() if v > cutoff}
+
+
+def describe_decision(camera_id: str, track_id: int, dec: dict) -> str:
+    """One log line per decision: result, score, thresholds and, for the
+    cross-camera case, where the closest guest was last seen."""
+    th = dec.get("thresholds") or {}
+    parts = [f"{camera_id} track #{track_id}: {dec['result'].upper()}"]
+    if dec.get("person_id"):
+        parts[0] += f" {dec['person_id']}"
+    parts.append(f"method {dec.get('method')}")
+    if dec.get("similarity") is not None:
+        parts.append(f"closest {dec.get('candidate') or dec.get('person_id')} similarity {dec['similarity']:.3f}"
+                     + (f" (next {dec['second_similarity']:.3f})" if dec.get("second_similarity") is not None else ""))
+    else:
+        parts.append("no guest to compare with")
+    if dec.get("candidate_camera") and dec["candidate_camera"] != camera_id:
+        parts.append(f"CROSS-CAMERA: closest guest last seen on {dec['candidate_camera']} "
+                     f"{dec.get('candidate_seen_seconds_ago')} s earlier"
+                     + (", in transit" if dec.get("candidate_in_transit") else ", not in transit"))
+    if th:
+        parts.append(f"thresholds same >= {th.get('match')}, in transit >= {th.get('transit')}, new < {th.get('new')}")
+    return " | ".join(parts)
 
 
 def metadata_document(info: dict, event_slug: str, event_name: str) -> dict:
@@ -926,7 +956,7 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
             import_yaml_cameras(db, settings.cameras_file, settings.event_slug, settings.event_name)
 
     tracker = make_tracker(settings.yolo_model, settings.device, settings.yolo_confidence)
-    outfit = OutfitEmbedder(settings.device, settings.osnet_weights)
+    outfit = OutfitEmbedder(settings.device, settings.osnet_weights, settings.models_dir)
     hub = LiveHub()
     from .live_server import start_live_server
 
