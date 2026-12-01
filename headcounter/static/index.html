@@ -232,6 +232,17 @@
     <!-- Analytics -->
     <section class="page" id="page-analytics" hidden>
       <header class="page-head"><h1>Analytics</h1><button type="button" class="btn" id="an-refresh">Refresh</button></header>
+      <div class="card" id="peak-arrival">
+        <h2 class="card-title">Peak arrival</h2>
+        <p class="muted" id="peak-note">Confirmed entries, every 15 minutes.</p>
+        <div class="peak-layout">
+          <div id="peak-summary" class="peak-summary"></div>
+          <div class="peak-chart-wrap">
+            <p class="peak-label" id="peak-label"></p>
+            <div id="peak-chart" class="chart"></div>
+          </div>
+        </div>
+      </div>
       <div class="card"><h2 class="card-title">Guests over time</h2><div id="chart" class="chart"></div></div>
       <div class="two">
         <div class="card"><h2 class="card-title">Per camera</h2><div class="table-wrap"><table class="log-table" id="an-cams"></table></div></div>

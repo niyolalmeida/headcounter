@@ -1124,6 +1124,79 @@ function lineChart(container, points) {
   add("text", { x: W - P - 110, y: 16, "font-size": 12, fill: "#3b82f6", "text-anchor": "end" }, "Inside now");
   container.append(svg);
 }
+function clock(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+function peakSentence(peak) {
+  if (!peak || !peak.entries) return "";
+  const n = peak.entries;
+  return `Peak: ${clock(peak.start)}–${clock(peak.end)}, ${n} ${n === 1 ? "entry" : "entries"}`;
+}
+function peakEmptyText() {
+  if (evs.loaded && !evs.list.length) return "No event yet.";
+  return "Not enough data yet. The chart fills in while the event runs.";
+}
+function peakChart(container, arrivals) {
+  container.innerHTML = "";
+  const buckets = (arrivals && arrivals.buckets) || [];
+  if (!buckets.length) { container.append(el("p", "muted", peakEmptyText())); return; }
+  const W = 800, H = 240, P = 36;
+  const maxY = Math.max(1, ...buckets.map((b) => b.entries));
+  const n = buckets.length;
+  const inner = W - P * 2;
+  const gap = n > 1 ? Math.min(8, (inner / n) * 0.28) : 0;
+  const bw = Math.max(2, (inner - gap * Math.max(0, n - 1)) / n);
+  const Y = (v) => H - P - (v / maxY) * (H - P * 2);
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("role", "img");
+  const sentence = peakSentence(arrivals.peak);
+  if (sentence) svg.setAttribute("aria-label", sentence);
+  const add = (tag, attrs, text) => { const node = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) if (v !== "") node.setAttribute(k, v); if (text) node.textContent = text; svg.append(node); };
+  add("line", { x1: P, y1: H - P, x2: W - P, y2: H - P, stroke: "currentColor", "stroke-opacity": ".25" });
+  add("text", { x: 4, y: Y(maxY) + 4, "font-size": 11, fill: "currentColor", "fill-opacity": ".6" }, String(maxY));
+  add("text", { x: 4, y: H - P + 4, "font-size": 11, fill: "currentColor", "fill-opacity": ".6" }, "0");
+  const peakStart = arrivals.peak && arrivals.peak.start;
+  buckets.forEach((b, i) => {
+    const x = P + i * (bw + gap);
+    const y = Y(b.entries);
+    const h = b.entries ? Math.max(2, (H - P) - y) : 0;
+    const isPeak = b.start === peakStart;
+    if (h > 0) add("rect", { x: x.toFixed(1), y: y.toFixed(1), width: bw.toFixed(1), height: h.toFixed(1), rx: "2", fill: "var(--accent)", "fill-opacity": isPeak ? "1" : ".38", class: isPeak ? "is-peak" : "" });
+    const nearEnd = i <= 1 || i >= n - 2;
+    if (n <= 8 || i === 0 || i === n - 1 || (isPeak && !nearEnd)) {
+      const anchor = i === n - 1 && i !== 0 ? "end" : "middle";
+      add("text", { x: (anchor === "end" ? x + bw : x + bw / 2).toFixed(1), y: H - 10, "font-size": 11, fill: "currentColor", "fill-opacity": ".65", "text-anchor": anchor }, clock(b.start));
+    }
+  });
+  container.append(svg);
+}
+function renderPeak(arrivals) {
+  const data = arrivals || {};
+  const noEvent = evs.loaded && !evs.list.length;
+  const mins = data.bucket_minutes || 15;
+  $("peak-note").textContent = `Confirmed entries, every ${mins} minutes.`;
+  const summary = $("peak-summary");
+  summary.innerHTML = "";
+  const windowText = !noEvent && data.peak ? `${clock(data.peak.start)}–${clock(data.peak.end)}` : "–";
+  const exits = noEvent ? "–" : (!data.has_exit_camera && !(data.exits > 0) ? "no exit camera" : String(data.exits ?? 0));
+  const rows = [
+    ["Peak arrival window", windowText],
+    ["Total unique guests", noEvent ? "–" : String(data.unique_guests ?? 0)],
+    ["Total confirmed entries", noEvent ? "–" : String(data.entries ?? 0)],
+    ["Confirmed exits", exits],
+  ];
+  for (const [k, v] of rows) {
+    const item = el("div");
+    item.append(el("span", "peak-k", k), el("b", "peak-v", v));
+    summary.append(item);
+  }
+  $("peak-label").textContent = noEvent ? "" : peakSentence(data.peak);
+  peakChart($("peak-chart"), noEvent ? { buckets: [] } : data);
+}
 function bars(container, obj, labels = {}) {
   container.innerHTML = "";
   const entries = Object.entries(obj); if (!entries.length) { container.append(el("p", "muted", "Nothing yet.")); return; }
@@ -1149,7 +1222,11 @@ async function loadAnalytics() {
     if (!a.cameras.length) { const r = el("tr"); const td = el("td", "muted", "No camera data yet."); td.colSpan = 7; r.append(td); t.append(r); }
     bars($("an-zones"), a.zones);
     bars($("an-types"), a.events_by_type, EVENT_LABELS);
-  } catch (e) { $("chart").textContent = e.message; }
+    renderPeak(a.arrivals);
+  } catch (e) {
+    $("chart").textContent = e.message;
+    $("peak-chart").textContent = e.message;
+  }
 }
 $("an-refresh").onclick = loadAnalytics;
 onShow.analytics = loadAnalytics;

@@ -43,6 +43,7 @@ def test_page_is_utf8_with_style_and_script_inlined(client):
     assert "pollLive()" in html and 'src="app.js"' not in html
     assert 'name="theme"' in html and "headcounter-theme" in html and 'data-theme' in html
     assert 'name="count-mode"' in html and "headcounter-count" in html and 'id="total"' in html
+    assert "Peak arrival" in html and 'id="peak-chart"' in html and "every 15 minutes" in html
     for name, kind in (("app.css", "text/css"), ("app.js", "text/javascript")):
         f = client.get(f"/static/{name}", auth=("admin", "secret"))
         assert f.headers["content-type"] == kind + "; charset=utf-8" and f.headers["x-content-type-options"] == "nosniff"
