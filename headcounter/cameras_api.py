@@ -18,6 +18,7 @@ import asyncio
 import base64
 import logging
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -30,6 +31,57 @@ from .storage import events_root
 
 log = logging.getLogger(__name__)
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mkv", ".mov", ".m4v", ".ts", ".mpg", ".mpeg"}
+# Confirmed entries are grouped into fixed windows. 15 minutes is one rush
+# at a wedding (the door is busy, then quiet) without splitting one walk
+# into several bars. Windows sit on UTC quarter-hours, which are also
+# quarter-hours in India (UTC+5:30).
+ARRIVAL_BUCKET_MINUTES = 15
+
+
+def _bucket_start(value, minutes: int) -> datetime:
+    """Floor a timestamp onto the arrival window that contains it."""
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    step = minutes * 60
+    floored = int(value.timestamp()) // step * step
+    return datetime.fromtimestamp(floored, tz=timezone.utc)
+
+
+def arrival_series(bucket_counts, *, minutes: int = ARRIVAL_BUCKET_MINUTES) -> dict:
+    """Confirmed entries per window, from crossings already grouped by time.
+
+    Quiet windows between the first and last entry stay in the series, so a
+    gap is visible. The peak is the busiest window; a tie keeps the earlier one.
+    ``entries`` is the sum of those windows (confirmed entries only).
+    """
+    step = timedelta(minutes=minutes)
+    totals: dict[datetime, int] = {}
+    for start, n in bucket_counts:
+        key = _bucket_start(start, minutes)
+        totals[key] = totals.get(key, 0) + int(n)
+    if not totals:
+        return {"bucket_minutes": minutes, "buckets": [], "peak": None, "entries": 0}
+    begin, end = min(totals), max(totals)
+    buckets = []
+    t = begin
+    while t <= end:
+        buckets.append({"start": t.isoformat(), "end": (t + step).isoformat(), "entries": totals.get(t, 0)})
+        t += step
+    # max() keeps the first maximum, and the series is in time order.
+    peak = max(buckets, key=lambda b: b["entries"])
+    return {
+        "bucket_minutes": minutes,
+        "buckets": buckets,
+        "peak": peak if peak["entries"] > 0 else None,
+        "entries": sum(b["entries"] for b in buckets),
+    }
+
+
+def empty_arrivals() -> dict:
+    """Analytics shape when there is no event, or no confirmed entries yet."""
+    return {**arrival_series([]), "unique_guests": 0, "exits": 0, "has_exit_camera": False}
 
 
 class ProcessorLink:
@@ -408,7 +460,7 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
     def analytics(event: str = Query(default=None), _: str = Depends(require_login)):
         eid = event_id_func(event or default_event())
         if eid is None:
-            return {"cameras": [], "events_by_type": {}, "zones": {}}
+            return {"cameras": [], "events_by_type": {}, "zones": {}, "arrivals": empty_arrivals()}
         d = db_func()
         per_cam: dict[str, dict] = {}
         for cam_id, n in d.execute(
@@ -431,11 +483,42 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         zones = dict(d.execute(
             "SELECT zone, count(DISTINCT person_id) FROM sightings WHERE event_id = %s AND zone IS NOT NULL GROUP BY zone", (eid,), fetch="all"
         ))
-        names = {c.id: c.name or c.id for c in manager_for(event).load()}
+        cameras = manager_for(event).load()
+        names = {c.id: c.name or c.id for c in cameras}
+        # Peak arrival uses confirmed entry timestamps only. Exits and the
+        # guest total are separate, so a venue with no exit camera still
+        # has a complete arrivals chart.
+        bucket_rows = d.execute(
+            f"""SELECT date_bin(INTERVAL '{ARRIVAL_BUCKET_MINUTES} minutes', at, TIMESTAMPTZ '2000-01-01 00:00:00+00'), count(*)
+               FROM crossings
+               WHERE event_id = %s AND status = 'confirmed' AND direction = 'in'
+               GROUP BY 1 ORDER BY 1""",
+            (eid,),
+            fetch="all",
+        )
+        direction_rows = d.execute(
+            """SELECT direction, count(*) FROM crossings
+               WHERE event_id = %s AND status = 'confirmed' GROUP BY direction""",
+            (eid,),
+            fetch="all",
+        )
+        unique_guests = d.execute(
+            "SELECT count(*) FROM persons WHERE event_id = %s AND merged_into IS NULL",
+            (eid,),
+            fetch="one",
+        )[0]
+        by_direction = {direction: int(n) for direction, n in direction_rows}
+        arrivals = arrival_series(bucket_rows)
+        arrivals.update({
+            "unique_guests": int(unique_guests),
+            "exits": by_direction.get("out", 0),
+            "has_exit_camera": any(c.role == "exit" for c in cameras),
+        })
         return {
             "cameras": [{"id": k, "name": names.get(k, k), **v} for k, v in sorted(per_cam.items())],
             "events_by_type": by_type,
             "zones": zones,
+            "arrivals": arrivals,
         }
 
     # -- Settings (read-only; secrets never included) ---------------------------------------
