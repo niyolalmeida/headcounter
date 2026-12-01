@@ -199,9 +199,9 @@ def test_two_guests_in_transit_who_look_alike_is_uncertain():
 
 
 def test_transit_floor_follows_the_thresholds():
-    assert abs(IdentityResolver(MemoryStore()).transit_floor - 0.716) < 1e-9  # 0.78/0.62
+    assert abs(IdentityResolver(MemoryStore()).transit_floor - 0.708) < 1e-9  # 0.78/0.62
     osnet = IdentityResolver(MemoryStore(), match_threshold=0.70, new_threshold=0.55)
-    assert abs(osnet.transit_floor - 0.64) < 1e-9
+    assert abs(osnet.transit_floor - 0.6325) < 1e-9
 
 
 # -- clean crops ---------------------------------------------------------------------

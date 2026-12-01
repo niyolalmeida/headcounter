@@ -25,7 +25,11 @@ if s.device.startswith("directml"):
     print("Exporting the detector to ONNX for AMD/Intel (DirectML)")
     export_onnx(s.yolo_model)
 
-if s.osnet_weights and os.path.exists(s.osnet_weights):
-    print(f"OSNet weights found: {s.osnet_weights}")
+from headcounter.models import OutfitEmbedder  # noqa: E402
+
+e = OutfitEmbedder("cpu", s.osnet_weights, s.models_dir)
+if e.kind == "osnet":
+    print(f"OSNet ready: {e.weights}")
 else:
-    print(f"OSNet weights missing at '{s.osnet_weights}'. See README > Models. Colour fallback will be used.")
+    print(f"OSNet NOT ready: {e.why}.")
+    print("Without it the much weaker colour matcher is used and the same person on two cameras is often two guests.")

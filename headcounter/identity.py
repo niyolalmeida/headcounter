@@ -198,6 +198,7 @@ class TrackIdentity:
     visible: set[int] | None = None    # track IDs in the current frame
     # Decision since the caller last asked (see pop_decision).
     decision: dict | None = None
+    cand_info: dict = field(default_factory=dict)            # closest guest's last camera, for the logs
 
     def embedding(self) -> np.ndarray | None:
         if not self.samples:
@@ -225,7 +226,8 @@ class IdentityResolver:
         max_samples: int = 12,
         transition_seconds: float = 180.0,
         transition_band: float = 0.04,
-        transit_fraction: float = 0.4,
+        transit_fraction: float = 0.45,
+        transit_margin: float = 0.05,
     ):
         if new_threshold > match_threshold:
             raise ValueError("REID_NEW_THRESHOLD must not be above REID_MATCH_THRESHOLD")
@@ -242,14 +244,17 @@ class IdentityResolver:
         self.max_samples = max_samples
         # Venue layout: a guest who just left one camera and turns up on
         # another within `transition_seconds` (walking time) is the first
-        # place to look. Among those guests "in transit", a clear best match
-        # is accepted down to `transit_floor`: `transit_fraction` of the way
-        # from the match threshold down to the new-guest threshold (0.78/0.62
-        # -> 0.716). Lower than that, a similar outfit on a different person
-        # could be merged, so it stays uncertain. The floor is never above the
-        # old `transition_band` rule (match threshold minus the band).
+        # place to look. Among those guests "in transit", the closest one is
+        # accepted down to `transit_floor` (45% of the way from the match
+        # threshold to the new-guest threshold: OSNet 0.70/0.55 -> 0.633,
+        # colour 0.84/0.72 -> 0.786; it was 40%) when it leads every other guest in transit by
+        # `transit_margin` and no guest outside the transit group is about as
+        # close. Lower than that, or two guests close together, it stays
+        # uncertain (review, not counted). The floor is never above the old
+        # `transition_band` rule (match threshold minus the band).
         self.transition_seconds = transition_seconds
         self.transition_band = transition_band
+        self.transit_margin = transit_margin
         self.transit_floor = match_threshold - max(
             transition_band, transit_fraction * (match_threshold - new_threshold))
         self._roles: dict[str, str] = {}  # camera -> entry | exit | monitoring
@@ -488,6 +493,7 @@ class IdentityResolver:
         second = ranked[1][1] if len(ranked) > 1 else None
         tr.candidate, tr.similarity, tr.second_similarity = best, (sim if best else None), second
 
+        tr.cand_info = self._candidate_info(tr, best, now, busy)
         cont = self._continuity_candidate(tr, busy)
         if cont is not None and self.gallery.best_for(emb, cont) >= self.new_threshold:
             # Same camera, same spot, a moment later, and not clearly a different person.
@@ -521,7 +527,22 @@ class IdentityResolver:
             tr.decision = {
                 "result": "uncertain", "person_id": None, "candidate": best, "method": "appearance",
                 "similarity": round(sim, 3), "second_similarity": None if second is None else round(second, 3),
+                **tr.cand_info, "thresholds": self.thresholds(),
             }
+
+    def thresholds(self) -> dict:
+        return {"match": round(self.match_threshold, 3), "new": round(self.new_threshold, 3),
+                "transit": round(self.transit_floor, 3), "transit_margin": self.transit_margin,
+                "walking_seconds": self.transition_seconds}
+
+    def _candidate_info(self, tr: TrackIdentity, best: str | None, now: float, busy: set[str]) -> dict:
+        """Where the closest guest was last seen, for the logs: another
+        camera a short while ago is the cross-camera case."""
+        if best is None or best not in self._person_last:
+            return {}
+        cam, t = self._person_last[best]
+        return {"candidate_camera": cam, "candidate_seen_seconds_ago": round(max(0.0, tr.first_seen - t), 1),
+                "candidate_in_transit": self._plausible_transition(tr, best, now) and best not in busy}
 
     def _transit_match(self, tr: TrackIdentity, ranked: list[tuple[str, float]], now: float,
                        busy: set[str]) -> tuple[str, float] | None:
@@ -542,8 +563,8 @@ class IdentityResolver:
         pid, sim = inside[0]
         if sim < self.transit_floor:
             return None
-        if len(inside) > 1 and inside[1][1] >= sim - self.ambiguity_margin:
-            return None
+        if len(inside) > 1 and inside[1][1] >= sim - self.transit_margin:
+            return None  # two guests in transit both fit: review
         if any(v >= sim - self.ambiguity_margin for p, v in ranked if p not in transit):
             return None
         return pid, sim
@@ -558,6 +579,7 @@ class IdentityResolver:
             "similarity": None if sim is None else round(float(sim), 3),
             "second_similarity": None if tr.second_similarity is None else round(tr.second_similarity, 3),
             "was_uncertain": was_uncertain,
+            "candidate": tr.candidate, **tr.cand_info, "thresholds": self.thresholds(),
         }
         for s in tr.samples:
             self._remember(pid, s, tr.camera_id)

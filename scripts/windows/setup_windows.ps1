@@ -41,7 +41,7 @@ if (-not $hasPy311) {
     Refresh-Path
 }
 
-# --- Git (needed for the optional OSNet package) -----------------------------
+# --- Git (to update Headcounter) ---------------------------------------------
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     Step "Git"
     winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements
@@ -170,9 +170,9 @@ function Use-OnlyOnnx {
 Use-OnlyOnnx
 # Face recognition is no longer used; remove it if an older version installed it.
 try { $null = & $venvPy -m pip uninstall -y insightface 2>&1 } catch { }
-# Body/clothing re-ID (OSNet). Strongly recommended: much better than the colour fallback.
-& $venvPy -m pip install "torchreid @ git+https://github.com/KaiyangZhou/deep-person-reid.git"
-if ($LASTEXITCODE -ne 0) { Write-Host "    OSNet not installed; colour-based matching will be used (less accurate)." -ForegroundColor Yellow }
+# Body/clothing re-ID (OSNet) is built into Headcounter (PyTorch, installed with
+# the detector): only its weights file is needed, in the models folder. The old
+# torchreid package needed a C++ compiler and usually failed to install.
 
 Step "Database tables"
 & $venvPy -c "from headcounter.config import load_env_file, Settings; load_env_file(); from headcounter.db import Database; Database(Settings().database_url).apply_schema(); print('    ok')"

@@ -39,7 +39,7 @@ from pathlib import Path
 from .camera_manager import mask_source, redact
 from .config import CameraConfig, Settings, load_env_file
 from .events import LiveHub
-from .pipeline import DryRunStore, Processor
+from .pipeline import DryRunStore, Processor, describe_decision
 from .storage import EventStorage, events_root
 
 log = logging.getLogger("headcounter.reid_test")
@@ -343,7 +343,9 @@ def evaluate(t: ReidTest, db=None, event_id=None) -> dict:
                           "decisions": [{"type": e["type"], "message": e["message"], "track_id": e["track_id"],
                                          "person_id": e["person_id"], "similarity": e["extra"].get("similarity"),
                                          "second": e["extra"].get("second_similarity"), "method": e["extra"].get("method"),
-                                         "candidate": e["extra"].get("candidate")} for e in decisions],
+                                         "candidate": e["extra"].get("candidate"),
+                                         "explain": describe_decision(cid, e["track_id"], e["extra"])
+                                         if e["extra"].get("result") else e["message"]} for e in decisions],
                           "photos": photos_here, "ok": all(r["ok"] for r in rows)})
 
     snap = t.proc.snapshot()
@@ -401,7 +403,7 @@ def text_report(r: dict) -> str:
         for c in s["checks"]:
             L.append(f"  [{'x' if c['ok'] else ' '}] {c['check']}: {c['detail']}")
         for d in s["decisions"]:
-            L.append(f"      decision: {d['message']}")
+            L.append(f"      decision: {d.get('explain') or d['message']}")
         L.append("")
     L.append("WHOLE TEST:")
     for c in r["overall"]:
@@ -535,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
     from .models import OutfitEmbedder, make_tracker
 
     tracker = make_tracker(settings.yolo_model, settings.device, settings.yolo_confidence)
-    outfit = OutfitEmbedder(settings.device, settings.osnet_weights)
+    outfit = OutfitEmbedder(settings.device, settings.osnet_weights, settings.models_dir)
     store.embedding_model = outfit.kind
     test = ReidTest(settings, steps, store, storage, tracker, outfit, slug, "live" if not args.videos else "recorded clips")
 
