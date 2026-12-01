@@ -93,7 +93,7 @@ def test_same_person_on_four_cameras_passes_and_writes_a_report(tmp_path):
     assert [s["role"] for s in r["steps"]] == ["entry", "monitoring", "monitoring", "exit"]
     assert r["counts"]["unique_guests"] == 1 and r["counts"]["total_in"] == 1 and r["counts"]["total_out"] == 1
     photos = sorted(p.name for p in (t.storage.person_dir("GUEST_001") / "photos").iterdir())
-    assert {n.split("_")[2].split(".")[0] for n in photos} == {"entry", "hall", "buffet", "exit"}
+    assert {n.split("_")[1].lower() for n in photos} == {"entry", "hall", "buffet", "exit"}
     write_report(r, tmp_path / "report")
     assert "PASS" in (tmp_path / "report" / "report.txt").read_text()
     assert json.loads((tmp_path / "report" / "report.json").read_text())["passed"] is True

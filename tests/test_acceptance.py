@@ -46,6 +46,11 @@ def database():
 
     db = Database(URL)
     db.apply_schema()
+    # Camera Setup is shared by all events: start these tests with an empty
+    # one, so a new event has no cameras unless a test adds them.
+    db.execute("DELETE FROM saved_cameras")
+    db.execute("""INSERT INTO app_settings (key, value) VALUES ('camera_setup_seeded', '{}')
+                  ON CONFLICT (key) DO NOTHING""")
     yield db
     # Leave no running event behind for other tests (only one may run).
     db.execute("UPDATE events SET status = 'stopped' WHERE status = 'running' AND slug LIKE 'acc-%%'")
@@ -631,7 +636,7 @@ def test_e37_to_e43_people_folder_layout_and_metadata(tmp_path):
     folder = p.storage.people_dir / "GUEST_001"
     assert p.storage.people_dir == tmp_path / "events" / "acc" / "People"
     files = sorted(str(f.relative_to(folder)) for f in folder.rglob("*") if f.is_file())
-    assert files == ["metadata.json", "photos/GUEST_001_entry.jpg", "photos/GUEST_001_hall.jpg"]
+    assert files == ["metadata.json", "photos/G-0001_ENTRY_01.jpg", "photos/G-0001_HALL_01.jpg"]
     assert not list(folder.rglob("*.tmp"))  # atomic writes leave no temp files
     meta = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
     assert meta["person_id"] == "GUEST_001" and meta["event_id"] == "acc"
@@ -640,7 +645,7 @@ def test_e37_to_e43_people_folder_layout_and_metadata(tmp_path):
     assert meta["status"] == "inside" and meta["confirmed_entries"] == 1
     assert [a["direction"] for a in meta["attendance"]] == ["entry"]
     for ph in meta["photos"]:
-        assert ph["file"].startswith("photos/GUEST_001_") and ph["camera"] in ("entry", "hall")
+        assert ph["file"].startswith("photos/G-0001_") and ph["camera"] in ("entry", "hall")
         assert ph["saved"] and ph["quality"] is not None and ph["width"] and ph["height"]
 
 

@@ -281,3 +281,60 @@ BEGIN
         ALTER TABLE photos ADD PRIMARY KEY (event_id, person_id, camera_id, slot);
     END IF;
 END $$;
+
+
+-- ---------------------------------------------------------------------------
+-- Permanent Camera Setup, event details and event-scoped People profiles
+-- (safe to run again; only adds tables, columns and indexes).
+-- ---------------------------------------------------------------------------
+
+-- The venue's physical cameras, configured once. Creating an event copies the
+-- enabled ones into that event's own `cameras` rows (the event's snapshot), so
+-- editing or removing a camera here never changes an existing or running event.
+CREATE TABLE IF NOT EXISTS saved_cameras (
+    id             TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    location       TEXT NOT NULL DEFAULT '',          -- zone name, e.g. HALL
+    role           TEXT NOT NULL DEFAULT 'monitoring' CHECK (role IN ('entry', 'exit', 'monitoring')),
+    source         TEXT NOT NULL,                     -- RTSP link (password never leaves the server)
+    line           JSONB,
+    in_side        TEXT NOT NULL DEFAULT 'right',
+    zones          JSONB NOT NULL DEFAULT '{}',
+    enabled        BOOLEAN NOT NULL DEFAULT true,
+    detection      BOOLEAN NOT NULL DEFAULT true,
+    detection_fps  REAL,
+    position       INTEGER NOT NULL DEFAULT 0,
+    last_test_ok   BOOLEAN,
+    last_test_at   TIMESTAMPTZ,
+    last_test_error TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Small key/value store for one-off app state (e.g. the one-time import of an
+-- event's cameras into Camera Setup).
+CREATE TABLE IF NOT EXISTS app_settings (
+    key    TEXT PRIMARY KEY,
+    value  JSONB NOT NULL
+);
+
+-- Which permanent camera an event camera was copied from (NULL: added to the
+-- event directly, or created before Camera Setup existed).
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS library_id TEXT;
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS copied_at TIMESTAMPTZ;
+
+-- Event details shown on the website.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS event_date DATE;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS consent_notice TEXT NOT NULL DEFAULT '';
+-- Photo retention for this event in days (NULL: RETENTION_DAYS from .env).
+ALTER TABLE events ADD COLUMN IF NOT EXISTS retention_days INTEGER;
+
+-- Photos: which zone they were taken in and when (several per guest per zone:
+-- G-0001_ENTRY_01.jpg, G-0001_ENTRY_02.jpg ...).
+ALTER TABLE photos ADD COLUMN IF NOT EXISTS zone TEXT;
+ALTER TABLE photos ADD COLUMN IF NOT EXISTS captured_at TIMESTAMPTZ;
+UPDATE photos SET captured_at = updated_at WHERE captured_at IS NULL;
+
+-- A guest profile deleted on request: photos and appearance vectors are gone,
+-- but the anonymous row stays so the event's entry/exit totals don't change.
+ALTER TABLE persons ADD COLUMN IF NOT EXISTS profile_deleted_at TIMESTAMPTZ;

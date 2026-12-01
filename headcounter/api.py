@@ -258,3 +258,13 @@ app.include_router(build_people_router(settings, require_login, db, event_id, de
 from .events_api import build_events_router  # noqa: E402
 
 app.include_router(build_events_router(settings, require_login, db))
+
+# Permanent Camera Setup (configure the venue's cameras once).
+from .camera_setup_api import build_camera_setup_router  # noqa: E402
+
+app.include_router(build_camera_setup_router(settings, require_login, db, camera_router.link))
+
+# Event workspace: People profiles, photos, downloads, overview (all event-scoped).
+from .event_people_api import build_event_people_router  # noqa: E402
+
+app.include_router(build_event_people_router(settings, require_login, db, live_snapshot))

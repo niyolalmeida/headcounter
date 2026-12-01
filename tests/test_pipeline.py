@@ -97,7 +97,7 @@ def test_one_person_walking_through_is_one_guest_one_entry_one_folder(tmp_path):
     files = sorted(str(f.relative_to(storage.people_dir / "GUEST_001")) for f in (storage.people_dir / "GUEST_001").rglob("*") if f.is_file())
     # A 3-second walk getting closer and clearer: each better shot replaces the
     # one from a moment ago, so one snapshot (more come when a guest stays longer).
-    assert files == ["metadata.json", "photos/GUEST_001_entrance.jpg"]
+    assert files == ["metadata.json", "photos/G-0001_ENTRANCE_01.jpg"]
     meta = json.loads((storage.people_dir / "GUEST_001" / "metadata.json").read_text())
     assert meta["person_id"] == "GUEST_001" and meta["status"] == "inside" and meta["confirmed_entries"] == 1
     assert [c["status"] for c in store.crossings if c["direction"] == "in"].count("confirmed") == 1
@@ -129,7 +129,7 @@ def test_same_person_on_another_camera_and_returning_keeps_the_id(tmp_path):
     assert snap["unique_guests"] == 1
     assert snap["total_in"] == 2  # two physical entries, one guest
     assert sorted(f.name for f in (storage.people_dir / "GUEST_001").rglob("*") if f.is_file()) == [
-        "GUEST_001_entrance.jpg", "GUEST_001_entrance_2.jpg", "GUEST_001_hall.jpg", "metadata.json"]  # one snapshot per walk-in
+        "G-0001_ENTRANCE_01.jpg", "G-0001_ENTRANCE_02.jpg", "G-0001_HALL_01.jpg", "metadata.json"]  # one snapshot per walk-in
 
 
 def test_two_people_walking_in_together_are_two_guests(tmp_path):

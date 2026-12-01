@@ -157,6 +157,13 @@ class PostgresStore:
         return (last, [(p, np.asarray(v, np.float32), c) for _, p, v, c in new], list(self.load_merges()),
                 set(self.load_persons()))
 
+    def deleted_profiles(self) -> set[str]:
+        """Guests whose profile (photos, appearance data) was deleted on the
+        website. They still count; no new photos are taken of them."""
+        rows = self.db.execute(
+            "SELECT id FROM persons WHERE event_id = %s AND profile_deleted_at IS NOT NULL", (self.event_id,), fetch="all")
+        return {r[0] for r in rows or []}
+
     def max_embedding_id(self) -> int:
         row = self.db.execute("SELECT coalesce(max(id), 0) FROM embeddings WHERE event_id = %s", (self.event_id,), fetch="one")
         return int(row[0])
@@ -250,15 +257,23 @@ class PostgresStore:
         return row is not None
 
     def upsert_photo(self, person_id: str, camera_id: str, path: str, score: float, width: int, height: int,
-                     slot: int = 1) -> None:
+                     slot: int = 1, zone: str | None = None, captured_at: float | None = None) -> None:
         self.db.execute(
-            """INSERT INTO photos (event_id, person_id, camera_id, slot, path, score, width, height)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """INSERT INTO photos (event_id, person_id, camera_id, slot, path, score, width, height, zone, captured_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()))
                ON CONFLICT (event_id, person_id, camera_id, slot) DO UPDATE
                SET path = EXCLUDED.path, score = EXCLUDED.score, width = EXCLUDED.width,
-                   height = EXCLUDED.height, updated_at = now()""",
-            (self.event_id, person_id, camera_id, slot, path, score, width, height),
+                   height = EXCLUDED.height, zone = COALESCE(EXCLUDED.zone, photos.zone),
+                   captured_at = EXCLUDED.captured_at, updated_at = now()""",
+            (self.event_id, person_id, camera_id, slot, path, score, width, height, zone,
+             ts(captured_at) if captured_at is not None else None),
         )
+
+    def photo_rows(self):
+        """(person, camera, slot, path) of every photo of this event."""
+        return self.db.execute(
+            "SELECT person_id, camera_id, slot, path FROM photos WHERE event_id = %s", (self.event_id,), fetch="all"
+        ) or []
 
     def photo_scores(self):
         return self.db.execute(
@@ -349,7 +364,7 @@ def merge_persons(db: Database, event_id: int, source: str, target: str) -> None
 
 def person_details(db: Database, event_id: int, person_ids: list[str] | None = None) -> dict[str, dict]:
     """Everything shown in a person's folder, from the database."""
-    where, params = "p.event_id = %s AND p.merged_into IS NULL", [event_id]
+    where, params = "p.event_id = %s AND p.merged_into IS NULL AND p.profile_deleted_at IS NULL", [event_id]
     if person_ids is not None:
         if not person_ids:
             return {}
