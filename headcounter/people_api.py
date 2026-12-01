@@ -94,7 +94,7 @@ def build_people_router(settings: Settings, require_login, db_func, event_id_fun
         _: str = Depends(require_login),
     ):
         slug, eid, store = ctx(event)
-        base = {"event": slug, "folder": str(store.people_dir), "total": 0, "people": [], "pending_review": 0}
+        base = {"event": slug, "folder": "People", "total": 0, "people": [], "pending_review": 0}
         if eid is None:
             return base
         col = SORTS.get(sort, "p.seq")
@@ -149,7 +149,7 @@ def build_people_router(settings: Settings, require_login, db_func, event_id_fun
                 raise HTTPException(status_code=404, detail=f"{pid} was merged into {merged[0]}")
             raise HTTPException(status_code=404, detail="no such person")
         names = {Path(p["path"]).name: p for p in info["photos"]}
-        info["folder"] = str(store.person_dir(pid))
+        info["folder"] = f"People/{pid}"  # relative: no paths of this computer in responses
         info["files"] = [
             {**f, "url": f"/api/people/{pid}/files/{f['name']}?event={slug}",
              "camera": names[f["name"]]["camera"] if f["name"] in names else None}

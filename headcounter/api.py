@@ -226,6 +226,18 @@ def static_file(name: str, _: str = Depends(require_login)):
     return Response((STATIC / name).read_bytes(), media_type=allowed[name] + UTF8, headers=NO_CACHE)
 
 
+FONTS = {"geist.woff2", "geist-mono.woff2", "instrument-serif.woff2"}
+
+
+@app.get("/static/fonts/{name}")
+def font_file(name: str, _: str = Depends(require_login)):
+    """The page's typefaces, served from this computer (works without internet)."""
+    if name not in FONTS:
+        raise HTTPException(status_code=404)
+    return Response((STATIC / "fonts" / name).read_bytes(), media_type="font/woff2",
+                    headers={"Cache-Control": "max-age=604800", "X-Content-Type-Options": "nosniff"})
+
+
 @app.websocket("/ws/live")
 async def ws_live(ws: WebSocket):
     ok = ws_authorized(ws)
