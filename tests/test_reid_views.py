@@ -272,14 +272,18 @@ def test_several_snapshots_per_camera_spaced_out_and_best_kept(tmp_path):
     assert sorted(round(v, 2) for v in keeper._slots[("GUEST_001", "hall")].values()) == [0.4, 0.6, 0.9]
 
 
+def photos_now(tmp_path):
+    return sorted(f.name for f in (tmp_path / "events" / "views" / "People" / "GUEST_001" / "photos").iterdir())
+
+
 def test_a_guest_staying_in_view_gets_several_snapshots(tmp_path):
     p = make_processor(tmp_path, lambda c: unit(5))
     for i in range(70):  # 14 s in the hall, drifting slowly
         x = 400 + i * 3
         box = (x, 100, x + 150, 500)
         p.process("hall", textured(boxes=[box]), [Detection(1, box, 0.9)], now=i * 0.2)
-    photos = sorted(f.name for f in (tmp_path / "events" / "views" / "People" / "GUEST_001" / "photos").iterdir())
-    assert photos == ["GUEST_001_hall.jpg"] + [f"GUEST_001_hall_{n}.jpg" for n in range(2, 6)]  # PHOTOS_PER_CAMERA = 5
+    p.photo_capture.drain()
+    assert photos_now(tmp_path) == ["G-0001_HALL_01.jpg", "G-0001_HALL_02.jpg", "G-0001_HALL_03.jpg"]  # PHOTOS_PER_CAMERA = 3
 
 
 def test_same_outfit_under_two_camera_colour_casts_is_one_guest(tmp_path):

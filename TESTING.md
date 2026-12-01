@@ -46,22 +46,20 @@ Lost the password? See "Forgot the dashboard password" below.
 
 Everything is done on the website; you never edit a file.
 
-1. Click **All events** in the left menu, then **Create new event**.
-   Enter the **Event Name** (e.g. `Sharma Wedding`) and **Event Host**
-   (e.g. `Sharma family`) and click **Create event**. The event gets a
-   permanent Event ID (e.g. `sharma-wedding-3f9a`) and the Cameras page
-   opens. (Upgraded from an older version? Your old cameras are already
-   in an event: open it from **All events**.)
-2. Click **Add camera**.
-3. **Camera name**: e.g. `Main entrance`. **Location / zone**: e.g. `Gate 1`.
-4. **Camera link (RTSP)**: paste your link, e.g.
+1. Click **Camera Setup** in the left menu, then **Add camera**. You do
+   this once for the venue; every event after that uses these cameras.
+   (Upgraded from an older version? Camera Setup is filled once from your
+   most recent event's cameras.)
+2. **Camera name**: e.g. `Main entrance`. **Zone**: e.g. `Entry`, `Hall`,
+   `Buffet`, `Exit` (shown on guest photos: GUEST ENTERED HALL).
+3. **Camera link (RTSP)**: paste your link, e.g.
    `rtsp://USER:PASSWORD@CAMERA-IP:554/Streaming/Channels/102`.
    For AMD cards like the RX 570 use the camera's *sub-stream* if it has
    one (`.../102` instead of `.../101` on Hikvision, `subtype=1` on Dahua):
    a smaller picture is plenty for counting and much lighter on the card.
-5. Click **Test connection**. You should see
-   `✓ Connected: 1280×720, about 17 frames per second` and the camera's picture.
-6. **Camera role** (pick one):
+4. Click **Test connection**. You should see
+   `Connected: 1280×720, about 17 frames a second` and the camera's picture.
+5. **Role** (pick one):
    - **ENTRY** for the door guests come in by. A yellow line appears on the
      picture: drag its two round ends across the doorway where people's
      feet cross. **INSIDE** (green) must be on the venue side; if not,
@@ -70,13 +68,15 @@ Everything is done on the website; you never edit a file.
    - **EXIT** for the way out (same line tool; INSIDE to OUTSIDE counts one exit).
    - **MONITORING** for the hall, buffet or stage: recognises guests,
      never counts entries or exits. To count visits to an area, click
-     **Draw zone**, click its corners, then **Finish zone**.
-7. Click **Save**. Add the other cameras the same way.
-8. Click **Start event** (in the yellow banner, or on **Current Event**).
-   Within a few seconds each camera shows **ONLINE** with live video, the
-   counting line and person boxes. **Stop event** at the end of the function.
-   Only one event runs at a time; starting another stops the first (it
-   asks you to click twice).
+     **Draw area**, click its corners, then **Finish area**.
+6. Click **Save camera**. Add the other cameras the same way.
+7. Click **Events**, then **Create event**: name (e.g. `Sharma Wedding`),
+   host (e.g. `Sharma family`) and date. The event gets a permanent Event ID
+   (e.g. `sharma-wedding-3f9a`) and copies the enabled cameras.
+8. Click **Start event** at the top of the event. Within a few seconds each
+   camera shows **Online** under **Live cameras** with video, the counting
+   line and person boxes. **Stop event** at the end of the function. Only
+   one event runs at a time; starting another asks before stopping the first.
 
 The link and its password stay on this PC (in the database). The
 dashboard only ever shows it as `USER:****@...`; when editing, leave the
@@ -84,30 +84,25 @@ dashboard only ever shows it as `USER:****@...`; when editing, leave the
 
 ### 5. Check it works
 
-Walk in front of the camera and check, on the Cameras page:
-- A box follows you labelled `PERSON #12 | 91%`: the **camera track**
-  number and how sure the AI is that it's a person. The number stays the
-  same while you stay in view; leave and come back and you get a new one.
-- First the second line says `confirming…` (about a second: one frame is
-  never enough). Then it shows `GUEST GUEST_001 · new guest`: your permanent,
-  anonymous **guest ID**, recognised from body and clothing (no face
-  recognition). Walk out and back in: the track number changes, but it
-  says `GUEST GUEST_001 · recognised`.
-- If it isn't sure, it says `UNCERTAIN · not counted` and the case goes to
-  the review queue on the **People** page (see 7).
-- **Live activity** on the right lists, with time, camera and confidence:
-  new person detected, new guest / recognised guest / uncertain (sent to
-  review), entered zone, entry/exit confirmed or ignored, person left the view, camera connected.
-- Under the video: **Detections** (boxes found, all frames), **Active
-  tracks** (people in view now), **Guests seen** (different guest IDs on
-  this camera), **Uncertain** (close calls waiting for review), AI fps.
+Walk in front of the camera and check, on **Live cameras**:
+- A box follows you. First it says `Confirming…` (about a second: one frame
+  is never enough), then `G-0001 · new guest`: your anonymous **guest code**,
+  recognised from body and clothing (no face recognition). The second line
+  is the camera track number and how sure the AI is it's a person; leave
+  and come back and the track changes but it says `G-0001 · recognised`.
+- If it isn't sure, it says `Uncertain · not counted` and the case goes to
+  **People → Needs review** (see 7).
+- Under the video: people in view, guests seen on this camera, video fps
+  and AI fps; below that the last frame time and any error.
+- **Activity** lists new guests, recognised guests, photos captured,
+  entries and exits, uncertain matches and camera connects/disconnects.
 - Unplug the camera's network cable: within a few seconds it shows
   **OFFLINE** and "Camera disconnected". Plug it back in: it reconnects by
   itself and logs "Camera reconnected".
-- **Grid / Single** switch views, **Full screen** fills the screen,
-  **Person boxes** hides the boxes. **Current Event** shows unique guests, or
-  **Total count** for every confirmed entry,
-  **Detection Logs** keeps every event, **Analytics** shows totals.
+- **Grid / One camera** switch views, **Full screen** fills the screen,
+  **Person boxes** hides the boxes. **Overview** shows unique guests (or
+  total entries), inside now, entries and exits, guests per zone and the
+  peak arrival time.
 
 `.\hc logs` shows what the processor is doing (Ctrl+C stops watching).
 If a camera stays OFFLINE, its error is shown under the video; use
@@ -141,7 +136,7 @@ confirmed guest (`GUEST_001`, `GUEST_002`, ...), with the total at the top.
 
 The same folders are on disk at
 `C:\headcounter\data\events\<Event ID>\People\GUEST_001\` with
-`photos\GUEST_001_<camera>.jpg` and `metadata.json`. Unconfirmed detections
+`photos\G-0001_ENTRY_01.jpg` (up to 3 per zone) and `metadata.json`. Unconfirmed detections
 never get a folder.
 
 ### 8. Cross-camera test: one person on every camera
@@ -158,7 +153,7 @@ detection and matching on your live cameras and writes a PASS/FAIL report.
    .\hc reid-test --steps "Entrance,Hall,Buffet,Exit" --record
    ```
    Use your own camera names, in walking order. Without `--steps` the order
-   is ENTRY, then the MONITORING cameras as listed on the Cameras page, then EXIT.
+   is ENTRY, then the MONITORING cameras as listed under Live cameras, then EXIT.
    Live counting is paused during the test and started again afterwards.
 3. One person (only him in front of the cameras) follows what the window
    says: walk in through the entrance; walk into the hall and stay ~15
@@ -215,7 +210,7 @@ replayed later without walking again:
    `final: unique guests=… inside=… in=… out=…`.
    (A message saying `hall.mp4` was not found is fine.)
 4. See the counts and People at **http://localhost:8000/?event=phone-test**
-   (replays don't use the Cameras page) and the folders in
+   (replays don't use Camera Setup) and the folders in
    `C:\headcounter\data\events\phone-test\People\`.
 5. Compare with your notes: unique guests = number of different people;
    in = doorway entries; one folder per person, one person per photo.
@@ -254,7 +249,7 @@ Settings are in `.env` (open with Notepad; run `hc restart` after a change):
   `REID_NEW_THRESHOLD` a little. More cases will go to review instead.
 - **Too many reviews** → install OSNet and its weights (see README >
   Models); the colour fallback is much less sure about similar outfits.
-- **Entries not counted** → on the Cameras page, **Edit** the entrance
+- **Entries not counted** → in Camera Setup (or the event's Event settings), **Edit** the entrance
   camera: check its role is **ENTRY**, drag the line ends to where people's
   feet cross the doorway, and check INSIDE is on the venue side
   (for the video test, edit the `line` in `cameras.replay.yaml`:
@@ -324,10 +319,11 @@ HC_PASSWORD=... HC_SOURCES="rtsp://u:p@cam1/...,rtsp://u:p@cam2/...,rtsp://u:p@c
 HC_PASSWORD=... HC_SOURCE="rtsp://user:pass@ip:554/..." node tests/frontend/cameras_check.js
 ```
 
-The browser check adds the camera through the page, then checks live
-video, box alignment, stable track IDs, the WebSocket activity feed,
-editing, and that the camera password never reaches the browser. Then it
-removes the camera.
+The journey check adds its cameras to the test event only (Camera Setup is
+not changed), starts it, and checks live video, counts, People, a guest's
+zone photos, Activity and that no camera password reaches the browser.
+The cameras check adds a "Camera check" camera in Camera Setup, tests,
+edits, turns it off and on, and removes it again.
 
 Without cameras, test streams can be served from recorded videos with
 [MediaMTX](https://github.com/bluenviron/mediamtx) (an RTSP server) and

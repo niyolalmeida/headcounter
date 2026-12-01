@@ -39,19 +39,52 @@ def _row(r) -> dict:
         "event_id": r[0], "slug": r[0], "name": r[1], "host": r[2], "status": r[3],
         "created_at": r[4].timestamp() if r[4] else None,
         "guests": int(r[5] or 0), "cameras": int(r[6] or 0),
+        "event_date": r[7].isoformat() if r[7] else None,
+        "entries": int(r[8] or 0), "exits": int(r[9] or 0),
+        "consent_notice": r[10] or "", "retention_days": r[11],
+        "started_at": r[12].timestamp() if r[12] else None,
+        "ended_at": r[13].timestamp() if r[13] else None,
+        "enabled_cameras": int(r[14] or 0),
     }
 
 
 SELECT = """SELECT e.slug, e.name, e.host, e.status, e.created_at,
                    (SELECT count(*) FROM persons p WHERE p.event_id = e.id AND p.merged_into IS NULL),
-                   (SELECT count(*) FROM cameras c WHERE c.event_id = e.id)
+                   (SELECT count(*) FROM cameras c WHERE c.event_id = e.id),
+                   e.event_date,
+                   (SELECT count(*) FROM crossings x WHERE x.event_id = e.id AND x.status = 'confirmed' AND x.direction = 'in'),
+                   (SELECT count(*) FROM crossings x WHERE x.event_id = e.id AND x.status = 'confirmed' AND x.direction = 'out'),
+                   e.consent_notice, e.retention_days, e.started_at, e.ended_at,
+                   (SELECT count(*) FROM cameras c WHERE c.event_id = e.id AND c.enabled)
             FROM events e"""
 
 
-def create_event(db, name, host, request_id: str | None, events_root: str | Path) -> dict:
+def _date(value):
+    """'2026-12-05' -> date, '' -> None; anything else is an error."""
+    from datetime import date
+
+    if value in (None, ""):
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        raise ValueError("Event date must be a date, e.g. 2026-12-05")
+
+
+def create_event(db, name, host, request_id: str | None, events_root: str | Path, event_date=None,
+                 use_saved_cameras: bool = True) -> dict:
     """Create an event, or return the one this request already created (a
-    double click or a retried request never makes two events)."""
+    double click or a retried request never makes two events). The enabled
+    cameras from Camera Setup are copied into the new event in the same
+    transaction, so the host never types the camera links again."""
+    from .camera_setup import copy_into_event, seed_from_latest_event
+
+    try:
+        seed_from_latest_event(db)  # cameras from an earlier event become the permanent setup, once
+    except Exception as exc:  # noqa: BLE001 - never block creating an event
+        log.warning("camera setup not prepared: %s", exc)
     name, host = _clean(name, "Event name"), _clean(host, "Event host")
+    day = _date(event_date)
     request_id = (str(request_id).strip()[:80] or None) if request_id else None
     if request_id:
         existing = db.execute(SELECT + " WHERE e.request_id = %s", (request_id,), fetch="one")
@@ -59,12 +92,20 @@ def create_event(db, name, host, request_id: str | None, events_root: str | Path
             return _row(existing)
     for _ in range(5):
         slug = f"{_slug(name)}-{secrets.token_hex(2)}"
-        row = db.execute(
-            """INSERT INTO events (slug, name, host, status, request_id) VALUES (%s, %s, %s, 'setup', %s)
-               ON CONFLICT DO NOTHING RETURNING slug""",
-            (slug, name, host, request_id),
-            fetch="one",
-        )
+        with db._lock:
+            with db.transaction():
+                with db._conn.cursor() as cur:
+                    cur.execute(
+                        """INSERT INTO events (slug, name, host, status, request_id, event_date)
+                           VALUES (%s, %s, %s, 'setup', %s, %s)
+                           ON CONFLICT DO NOTHING RETURNING id""",
+                        (slug, name, host, request_id, day),
+                    )
+                    row = cur.fetchone()
+                    if row and use_saved_cameras:
+                        copied = copy_into_event(db, row[0], cur=cur)
+                        if copied:
+                            log.info("event %s uses %d cameras from Camera Setup: %s", slug, len(copied), ", ".join(copied))
         if row:
             break
         if request_id:  # another request with the same id won the race
@@ -88,13 +129,34 @@ def list_events(db) -> list[dict]:
     return [_row(r) for r in rows]
 
 
-def update_event(db, slug: str, name=None, host=None) -> dict | None:
+def update_event(db, slug: str, name=None, host=None, **extra) -> dict | None:
+    """Change an event's details. Only the keys given are changed:
+    name, host, event_date, consent_notice, retention_days."""
     ev = get_event(db, slug)
     if ev is None:
         return None
-    db.execute("UPDATE events SET name = %s, host = %s WHERE slug = %s",
+    day = _date(extra["event_date"]) if "event_date" in extra else (ev["event_date"] and _date(ev["event_date"]))
+    notice = ev["consent_notice"]
+    if "consent_notice" in extra:
+        notice = str(extra["consent_notice"] or "").strip()
+        if len(notice) > 2000:
+            raise ValueError("The consent notice is too long (at most 2000 characters)")
+    keep = ev["retention_days"]
+    if "retention_days" in extra:
+        v = extra["retention_days"]
+        if v in (None, ""):
+            keep = None
+        else:
+            try:
+                keep = int(v)
+            except (TypeError, ValueError):
+                raise ValueError("Photo retention must be a number of days")
+            if not 1 <= keep <= 365:
+                raise ValueError("Photo retention must be between 1 and 365 days")
+    db.execute("""UPDATE events SET name = %s, host = %s, event_date = %s, consent_notice = %s, retention_days = %s
+                  WHERE slug = %s""",
                (_clean(name if name is not None else ev["name"], "Event name"),
-                _clean(host if host is not None else ev["host"], "Event host"), slug))
+                _clean(host if host is not None else ev["host"], "Event host"), day, notice, keep, slug))
     return get_event(db, slug)
 
 

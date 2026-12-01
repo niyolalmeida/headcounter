@@ -27,7 +27,6 @@ from fastapi.responses import Response, StreamingResponse
 
 from .camera_manager import CameraManager, DbCameraManager, redact, validate_source
 from .config import Settings
-from .storage import events_root
 
 log = logging.getLogger(__name__)
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mkv", ".mov", ".m4v", ".ts", ".mpg", ".mpeg"}
@@ -539,8 +538,7 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
             "min_track_seconds": s.min_track_seconds,
             "crossing_debounce_seconds": s.crossing_debounce_seconds,
             "retention_days": s.retention_days,
-            "people_folder": str(events_root(s) / default_event() / "People"),
-            "events_folder": str(events_root(s)),
+            "photos_stored": "on this computer, in each event's People folder",
             "dashboard_user": s.dashboard_user,
             "redis": bool(s.redis_url),
         }

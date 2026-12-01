@@ -21,7 +21,7 @@ from .colour import CameraColour
 from .events import DetectionEventService, LiveHub
 from .identity import IdentityResolver, MemoryStore, normalize
 from .models import REID_DEFAULTS
-from .photos import BestShotKeeper, crop, cut_off, overlap_fraction, sharpness, write_jpeg_atomic
+from .photos import BestShotKeeper, PhotoCapture, crop, cut_off, overlap_fraction, sharpness, write_jpeg_atomic
 from .storage import EventStorage, events_root
 
 log = logging.getLogger("headcounter")
@@ -91,10 +91,12 @@ class DryRunStore(MemoryStore):
                                "key": dedupe_key})
         return True
 
-    def upsert_photo(self, person_id, camera_id, path, score=None, width=None, height=None, slot=1):
+    def upsert_photo(self, person_id, camera_id, path, score=None, width=None, height=None, slot=1, zone=None,
+                     captured_at=None):
         self.photos[(person_id, camera_id, slot)] = path
         self.photo_info[(person_id, camera_id, slot)] = {"score": score, "width": width, "height": height,
-                                                         "updated_at": time.time()}
+                                                         "updated_at": time.time(), "zone": zone,
+                                                         "captured_at": captured_at}
 
     def update_person_state(self, person_id, status, entries, exits):
         self.states[person_id] = (status, entries, exits)
@@ -198,7 +200,7 @@ TRACK_UPDATE_EVERY = 30.0     # seconds between "track updated" events for a lon
 class Processor:
     def __init__(self, settings: Settings, cameras: list[CameraConfig], store, tracker, outfit_embedder,
                  publisher=None, exporter=None, clock=time.time, hub: LiveHub | None = None,
-                 storage: EventStorage | None = None):
+                 storage: EventStorage | None = None, photo_thread: bool = True):
         self.s = settings
         self.store = store
         self.tracker = tracker
@@ -237,6 +239,13 @@ class Processor:
                                      per_camera=settings.photos_per_camera, min_gap_seconds=settings.photo_min_gap_seconds)
         self.colour = CameraColour(settings.colour_correction)
         self.photos.load_scores(store.photo_scores())
+        # Photos of confirmed guests: chosen, cropped, encoded and saved on a
+        # background thread, so they can never slow down tracking.
+        self.photo_capture = PhotoCapture(self.storage, store, self.photos, per_zone=settings.photos_per_camera,
+                                          min_gap_seconds=settings.photo_min_gap_seconds, exporter=exporter,
+                                          on_saved=self._photo_saved, start=photo_thread)
+        if hasattr(store, "photo_rows"):
+            self.photo_capture.load(store.photo_rows())
         self.book = PersonBook(settings.crossing_debounce_seconds)
         self.book.restore(store.load_person_states())
         if self.resolver.unique_count:
@@ -310,6 +319,7 @@ class Processor:
             "unresolved_crossings": self._unresolved,
             # Seen but not counted: crossings by unconfirmed people + uncertain matches.
             "unresolved_observations": self._unresolved + self._pending_reviews,
+            "photo_worker": self.photo_capture.summary(),
             "cameras": {
                 cid: {
                     "name": st.cam.name or cid,
@@ -377,12 +387,13 @@ class Processor:
             pid = self.resolver.observe(camera_id, d.track_id, now, appearance=appearance, visible=visible, box=nbox)
 
             # Best photo: kept with the track until the person is confirmed.
-            if pid is None or st.frames % PHOTO_EVERY_N_FRAMES == 0:
+            if pid is None:
                 cand = self.photos.candidate(image, d.box, others)
-                if cand is not None and pid is None and cand[1] > td.best_score:
+                if cand is not None and cand[1] > td.best_score:
                     td.best_img, td.best_score = cand
-                elif cand is not None and pid is not None:
-                    self._save_photo(pid, camera_id, *cand, now)
+            elif st.frames % PHOTO_EVERY_N_FRAMES == 0:
+                # Confirmed guest: hand the frame to the photo thread (no work here).
+                self.photo_capture.offer_frame(pid, camera_id, self._zone_of(camera_id), image, d.box, others, now)
 
             dec = self.resolver.pop_decision(camera_id, d.track_id)
             if dec:
@@ -465,12 +476,23 @@ class Processor:
         return not cut_off(d.box, w, h)
 
     def _save_photo(self, pid: str, camera_id: str, img: np.ndarray, score: float, now: float | None = None) -> None:
-        res = self.photos.save(pid, camera_id, img, score, now)
-        if res:
-            self.store.upsert_photo(res.person_id, res.camera_id, res.path, res.score, res.width, res.height, res.slot)
-            self._dirty.add(pid)
-            if self.exporter:
-                self.exporter.on_photo(res.person_id, res.camera_id, res.path, res.score)
+        self.photo_capture.offer_crop(pid, camera_id, self._zone_of(camera_id), img, score,
+                                      now if now is not None else self.clock())
+
+    def _zone_of(self, camera_id: str) -> str:
+        """The camera's zone name for photo labels (its location, else its name)."""
+        st = self.cams.get(camera_id)
+        if st is None:
+            return camera_id
+        return (st.cam.location or st.cam.name or camera_id).strip()
+
+    def _photo_saved(self, res, zone: str, at: float) -> None:
+        """Called on the photo thread after a photo is safely on disk."""
+        from .storage import display_code
+
+        self.events.emit("photo_captured", res.camera_id, person_id=res.person_id,
+                         detail=f"{display_code(res.person_id)} at {zone or res.camera_id}",
+                         extra={"file": Path(res.path).name, "zone": zone, "slot": res.slot}, at=at)
 
     def _save_state(self, pid: str) -> None:
         p = self.book.get(pid)
@@ -623,11 +645,13 @@ class Processor:
                 log.info("%s was merged into %s on the People page", source, target)
                 self.book.merge(source, target)
                 self.photos.forget(source)
+                self.photo_capture.forget(source)
                 removed.append(source)
         for pid in known - active - {s for s, _ in merges}:
             log.info("%s was deleted on the People page", pid)
             self.book.remove(pid)
             self.photos.forget(pid)
+            self.photo_capture.forget(pid)
             removed.append(pid)
         for pid in removed:
             # A photo saved in the moment before this was noticed must not
@@ -637,6 +661,11 @@ class Processor:
             self._last_seen.pop(pid, None)
         for pid in active - known:
             self.book.get(pid)
+        if hasattr(self.store, "deleted_profiles"):
+            # Profiles deleted on request: keep counting them, take no more photos.
+            for pid in self.store.deleted_profiles():
+                if pid not in self.photo_capture._removed:
+                    self.photo_capture.forget(pid)
         self.resolver.apply_changes(embs, merges, active)
         if hasattr(self.store, "load_person_states"):
             self.book.restore(self.store.load_person_states())
@@ -648,6 +677,8 @@ class Processor:
             self._unresolved = self.store.unresolved_crossings()
 
     def write_metadata(self, now: float) -> None:
+        while self.photo_capture.dirty:
+            self._dirty.add(self.photo_capture.dirty.popleft())
         due = set(self._dirty)
         due |= {p for p, t in self._last_seen.items() if now - self._meta_written.get(p, 0) >= META_SEEN_EVERY}
         self._dirty.clear()
@@ -667,6 +698,8 @@ class Processor:
             return
         self._last_checkpoint = now
         self._end_tracks(now if not force else now + self.resolver.track_timeout + 1)
+        if force:
+            self.photo_capture.drain()
         try:
             self.sync_identity()
         except Exception as exc:  # noqa: BLE001 - never stop counting for this
@@ -913,6 +946,7 @@ class _EventSession:
 
     def close(self) -> None:
         self.proc.maybe_checkpoint(time.time(), self.workers.streams, force=True)
+        self.proc.photo_capture.stop()
         self.workers.stop_all()
         for cid in list(self.proc.cams):
             self.proc.remove_camera(cid)

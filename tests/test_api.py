@@ -38,15 +38,27 @@ def test_page_is_utf8_with_style_and_script_inlined(client):
     r = client.get("/", auth=("admin", "secret"))
     assert r.headers["content-type"] == "text/html; charset=utf-8"
     html = r.content.decode("utf-8")
-    assert "◉" in html and "â" not in html  # no cp1252 garbling
+    assert "Camera Setup" in html and "â" not in html  # curly quotes and … survive (no cp1252 garbling)
+    assert "venue’s cameras" in html
     assert "<style>" in html and 'href="app.css"' not in html
-    assert "pollLive()" in html and 'src="app.js"' not in html
-    assert 'name="theme"' in html and "headcounter-theme" in html and 'data-theme' in html
-    assert 'name="count-mode"' in html and "headcounter-count" in html and 'id="total"' in html
-    assert "Peak arrival" in html and 'id="peak-chart"' in html and "every 15 minutes" in html
+    assert "renderEventView" in html and 'src="app.js"' not in html
+    assert "headcounter-theme" in html and "data-theme" in html
+    assert "data-count-mode" in html and "headcounter-count" in html and 'id: "total"' in html
+    assert "Peak arrival" in html and 'id: "peak-chart"' in html and "every 15 minutes" in html.replace("every ${mins} minutes", "every 15 minutes")
+    # two levels of navigation: app pages and the pages inside one event
+    for route in ("#/events", "#/cameras", "#/settings"):
+        assert route in html
+    for page in ('"overview"', '"live"', '"people"', '"activity"', '"settings"'):
+        assert page in html
+    # nothing simulated, and the typefaces come from this computer
+    assert "/static/fonts/geist.woff2" in html and "fonts.googleapis" not in html
     for name, kind in (("app.css", "text/css"), ("app.js", "text/javascript")):
         f = client.get(f"/static/{name}", auth=("admin", "secret"))
         assert f.headers["content-type"] == kind + "; charset=utf-8" and f.headers["x-content-type-options"] == "nosniff"
+    font = client.get("/static/fonts/geist.woff2", auth=("admin", "secret"))
+    assert font.status_code == 200 and font.headers["content-type"] == "font/woff2"
+    assert client.get("/static/fonts/geist.woff2").status_code == 401
+    assert client.get("/static/fonts/..%2Fapp.js", auth=("admin", "secret")).status_code == 404
 
 
 def test_person_photo_served_with_login(client):

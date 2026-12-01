@@ -226,6 +226,18 @@ def static_file(name: str, _: str = Depends(require_login)):
     return Response((STATIC / name).read_bytes(), media_type=allowed[name] + UTF8, headers=NO_CACHE)
 
 
+FONTS = {"geist.woff2", "geist-mono.woff2", "instrument-serif.woff2"}
+
+
+@app.get("/static/fonts/{name}")
+def font_file(name: str, _: str = Depends(require_login)):
+    """The page's typefaces, served from this computer (works without internet)."""
+    if name not in FONTS:
+        raise HTTPException(status_code=404)
+    return Response((STATIC / "fonts" / name).read_bytes(), media_type="font/woff2",
+                    headers={"Cache-Control": "max-age=604800", "X-Content-Type-Options": "nosniff"})
+
+
 @app.websocket("/ws/live")
 async def ws_live(ws: WebSocket):
     ok = ws_authorized(ws)
@@ -258,3 +270,13 @@ app.include_router(build_people_router(settings, require_login, db, event_id, de
 from .events_api import build_events_router  # noqa: E402
 
 app.include_router(build_events_router(settings, require_login, db))
+
+# Permanent Camera Setup (configure the venue's cameras once).
+from .camera_setup_api import build_camera_setup_router  # noqa: E402
+
+app.include_router(build_camera_setup_router(settings, require_login, db, camera_router.link))
+
+# Event workspace: People profiles, photos, downloads, overview (all event-scoped).
+from .event_people_api import build_event_people_router  # noqa: E402
+
+app.include_router(build_event_people_router(settings, require_login, db, live_snapshot))

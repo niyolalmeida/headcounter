@@ -41,6 +41,47 @@ def safe_name(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "-", text).strip("-") or "camera"
 
 
+def display_code(person_id: str) -> str:
+    """GUEST_001 -> G-0001: the short guest code shown on the website. Codes
+    start again in every event; the guest ID underneath stays event-scoped."""
+    m = re.fullmatch(r"GUEST_0*([0-9]+)", person_id or "")
+    return f"G-{int(m.group(1)):04d}" if m else (person_id or "")
+
+
+def zone_key(zone: str) -> str:
+    """'Main hall' -> 'MAIN-HALL': the zone part of a photo file name."""
+    return safe_name((zone or "").strip()).upper()[:32] or "CAMERA"
+
+
+def write_bytes_new(path: Path, data: bytes) -> bool:
+    """Write a new file atomically, never replacing an existing one. Returns
+    False (and writes nothing) if the name is already taken."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.link(tmp, path)  # fails if the name exists: nothing is overwritten
+        except FileExistsError:
+            return False
+        except OSError:
+            # File systems without hard links: fall back to an exclusive create.
+            try:
+                with open(path, "xb") as out:
+                    out.write(data)
+                    out.flush()
+                    os.fsync(out.fileno())
+            except FileExistsError:
+                return False
+        return True
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def write_bytes_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -77,6 +118,11 @@ class EventStorage:
         GUEST_001_<camera>_2.jpg, _3.jpg ... for the other snapshots."""
         suffix = "" if slot <= 1 else f"_{int(slot)}"
         return self.photos_dir(person_id) / f"{person_id}_{safe_name(camera_id)}{suffix}.jpg"
+
+    def zone_photo_path(self, person_id: str, zone: str, index: int) -> Path:
+        """People/GUEST_001/photos/G-0001_ENTRY_01.jpg: several photos per
+        guest per zone, all in the guest's one folder."""
+        return self.photos_dir(person_id) / f"{display_code(person_id)}_{zone_key(zone)}_{int(index):02d}.jpg"
 
     def review_path(self, review_id: int) -> Path:
         return self.review_dir / f"review_{int(review_id)}.jpg"

@@ -3,15 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Headcounter</title>
 <script>
-/* Apply the saved appearance before the first paint. System leaves the OS preference in charge. */
+/* Apply the saved appearance before the first paint. Light is the default. */
 (function () {
-  var theme = "system";
+  var theme = "light";
   try {
     var saved = localStorage.getItem("headcounter-theme");
     if (saved === "light" || saved === "dark" || saved === "system") theme = saved;
-  } catch (e) { /* private mode: keep System */ }
+  } catch (e) { /* private mode: keep Light */ }
   document.documentElement.setAttribute("data-theme", theme);
   var count = "unique";
   try {
@@ -24,300 +25,102 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<div id="js-warning" style="background:#fde68a;color:#111;padding:10px 16px;font:15px sans-serif">The dashboard script has not started. Press Ctrl+F5 to reload. If this stays, run <b>.\hc restart</b> and check <b>.\hc logs</b>.</div>
-<div class="app">
-  <aside class="sidebar">
-    <div class="brand"><span class="logo">◉</span><span>Headcounter</span></div>
-    <div class="side-event" id="side-event"><small>Event</small><b id="side-event-name">–</b><span id="side-event-status"></span></div>
-    <nav id="nav">
-      <a href="#events" data-page="events">All events</a>
-      <a href="#event" data-page="event">Current Event</a>
-      <a href="#people" data-page="people">People</a>
-      <a href="#cameras" data-page="cameras">Cameras</a>
-      <a href="#settings" data-page="settings">Settings</a>
-      <div class="nav-sep">More</div>
-      <a href="#logs" data-page="logs" class="sub">Detection Logs</a>
-      <a href="#analytics" data-page="analytics" class="sub">Analytics</a>
-    </nav>
-    <div class="side-foot"><span class="dot" id="proc-dot"></span><span id="proc-text">Camera processor: checking…</span></div>
+<div id="js-warning" style="background:#F5E6C3;color:#1F1C17;padding:10px 16px;font:15px sans-serif">The dashboard script has not started. Press Ctrl+F5 to reload. If this stays, run <b>.\hc restart</b> and check <b>.\hc logs</b>.</div>
+<a class="skip" href="#main">Skip to content</a>
+<div class="app" id="app">
+  <aside class="rail" id="rail">
+    <a class="brand" href="#/events" aria-label="Headcounter, all events"><span class="brand-mark" aria-hidden="true"></span><span>Headcounter</span></a>
+    <div class="rail-event" id="rail-event" hidden>
+      <a class="back" href="#/events">← All events</a>
+      <p class="rail-event-name" id="rail-event-name"></p>
+      <p class="rail-event-meta" id="rail-event-meta"></p>
+    </div>
+    <nav class="rail-nav" id="nav" aria-label="Main"></nav>
+    <div class="rail-foot" id="proc" aria-live="polite"><span class="dot" id="proc-dot"></span><span id="proc-text">Checking camera processor…</span></div>
   </aside>
-
-  <main class="content">
-    <!-- Events: home page. Create an event, or reopen an earlier one. -->
-    <section class="page" id="page-events" hidden>
-      <header class="page-head">
-        <div><h1>Events</h1><span class="muted">Each wedding or function is an event with its own cameras, guests and People folders.</span></div>
-        <button type="button" class="btn primary big-btn" id="new-event-btn">Create new event</button>
-      </header>
-      <form class="card event-form" id="event-form" hidden novalidate>
-        <h2 class="card-title">Create new event</h2>
-        <div class="form-grid">
-          <label>Event Name<input name="name" maxlength="120" required autocomplete="off" placeholder="Sharma Wedding"></label>
-          <label>Event Host<input name="host" maxlength="120" required autocomplete="off" placeholder="Sharma family"></label>
-        </div>
-        <p class="error" id="event-error" role="alert"></p>
-        <div class="dialog-actions">
-          <span class="spacer"></span>
-          <button type="button" class="btn" id="event-cancel">Cancel</button>
-          <button type="submit" class="btn primary" id="event-create">Create event</button>
-        </div>
-      </form>
-      <div id="event-list" class="event-list"></div>
-    </section>
-
-    <!-- Current Event: the main dashboard -->
-    <section class="page" id="page-event">
-      <header class="page-head event-head">
-        <div class="event-title">
-          <p class="kicker">Current event</p>
-          <h1 id="event">Current event</h1>
-          <p class="event-sub">
-            <span id="event-meta"></span>
-            <span id="updated">connecting…</span>
-          </p>
-        </div>
-        <div class="event-actions">
-          <p class="cams-line"><strong id="cams-connected">–</strong> cameras connected</p>
-          <div class="toolbar">
-            <span class="event-status" id="event-status">Checking…</span>
-            <button type="button" class="btn primary" id="start-event" hidden>Start event</button>
-            <button type="button" class="btn danger" id="stop-event" hidden>Stop event</button>
-          </div>
-        </div>
-      </header>
-
-      <section class="guest-hero" aria-label="Counts">
-        <div class="guest-lead">
-          <div class="count-pick" role="radiogroup" aria-label="Count shown large">
-            <label class="count-opt"><input type="radio" name="count-mode" value="unique" checked><span>Unique guests</span></label>
-            <label class="count-opt"><input type="radio" name="count-mode" value="total"><span>Total count</span></label>
-          </div>
-          <div class="count-figures">
-            <div class="count-figure" data-mode="unique">
-              <p class="kicker" id="unique-label">Unique guests</p>
-              <p class="guest-num" id="unique">–</p>
-              <p class="guest-note">Confirmed people. Counted once each, however often they are seen.</p>
-            </div>
-            <div class="count-figure" data-mode="total">
-              <p class="kicker" id="total-label">Total count</p>
-              <p class="guest-num" id="total">–</p>
-              <p class="guest-note">Every confirmed entry. Someone who leaves and comes back is counted again.</p>
-            </div>
-          </div>
-        </div>
-        <div class="guest-side">
-          <div class="inside-now">
-            <span>Currently inside</span>
-            <strong id="inside">–</strong>
-          </div>
-          <dl class="flow">
-            <div>
-              <dt>Confirmed entries</dt>
-              <dd id="in">–</dd>
-            </div>
-            <div>
-              <dt>Confirmed exits</dt>
-              <dd id="out">–</dd>
-            </div>
-          </dl>
-        </div>
-      </section>
-
-      <section class="event-notes" aria-label="Unresolved and technical counts">
-        <a class="review-line review-card" href="#people/review">
-          <span class="note-k">Unresolved observations</span>
-          <span class="note-num" id="unresolved">–</span>
-          <span class="note-detail"><span id="pending">0</span> to review · <span id="unresolved-crossings">0</span> crossings by unconfirmed people. Not counted.</span>
-          <span class="note-go">Review</span>
-        </a>
-        <p class="raw-line">
-          <span class="note-k">Raw detections</span>
-          <span class="note-num" id="detections">–</span>
-          <span class="note-detail">Person boxes in frames. Technical only, not a guest count.</span>
-        </p>
-      </section>
-
-      <div class="event-board">
-        <div class="event-board-inner">
-          <section class="event-feed" aria-labelledby="activity-heading">
-            <h2 id="activity-heading">Live detection activity</h2>
-            <ol id="event-activity" class="activity-list light"></ol>
-          </section>
-          <section class="event-places">
-            <h2>Cameras</h2>
-            <div class="cams" id="cams"><span class="muted">No cameras yet</span></div>
-            <h2 class="places-next">Zones</h2>
-            <p class="zone-note">Different guests seen in each zone.</p>
-            <div class="cams" id="zones"><span class="muted">No zones yet</span></div>
-          </section>
-        </div>
-      </div>
-    </section>
-
-    <!-- People: one folder per confirmed guest (real folders on the server) -->
-    <section class="page" id="page-people" hidden>
-      <header class="page-head">
-        <nav class="crumbs" id="crumbs" aria-label="Folder"></nav>
-        <div class="toolbar" id="people-tools">
-          <input type="search" id="people-search" placeholder="Find guest, e.g. GUEST_012" aria-label="Find guest ID">
-          <select id="people-sort" aria-label="Sort">
-            <option value="id:asc">Sort: Guest ID</option>
-            <option value="first:asc">Sort: First detected</option>
-            <option value="last:desc">Sort: Last detected</option>
-          </select>
-          <div class="seg" role="group" aria-label="View">
-            <button type="button" id="pv-grid" class="active">Folders</button>
-            <button type="button" id="pv-list">List</button>
-          </div>
-          <a class="btn" id="review-btn" href="#people/review">Needs review (0)</a>
-        </div>
-      </header>
-      <div id="people-summary" class="people-summary"></div>
-      <div id="people-root"></div>
-      <div id="person-view" hidden></div>
-      <div id="review-view" hidden></div>
-    </section>
-
-    <!-- Cameras: live CCTV monitoring -->
-    <section class="page cctv" id="page-cameras" hidden>
-      <header class="page-head">
-        <h1>Cameras</h1>
-        <div class="toolbar">
-          <div class="seg" role="group" aria-label="View">
-            <button type="button" id="view-grid" class="active">Grid</button>
-            <button type="button" id="view-single">Single</button>
-          </div>
-          <select id="single-select" aria-label="Camera" hidden></select>
-          <label class="chk"><input type="checkbox" id="show-boxes" checked> Person boxes</label>
-          <button type="button" class="btn primary big-btn" id="add-camera">Add camera</button>
-        </div>
-      </header>
-      <div class="banner" id="cam-banner" hidden></div>
-      <div class="legend muted">
-        <b>Detections</b> = person boxes found in frames ·
-        <b>Camera tracks</b> = one per person while they stay in one camera's view (ByteTrack, camera-local) ·
-        <b>Guests</b> = permanent IDs (GUEST_001…) from body-appearance re-identification (no face recognition), given only once a person is confirmed
-      </div>
-      <div class="cctv-body">
-        <div id="cam-grid" class="cam-grid"></div>
-        <aside class="activity">
-          <div class="activity-head">
-            <h2>Live activity</h2>
-            <select id="activity-filter" aria-label="Filter by camera"><option value="">All cameras</option></select>
-          </div>
-          <ol id="activity-list" class="activity-list"></ol>
-        </aside>
-      </div>
-    </section>
-
-    <!-- Detection Logs -->
-    <section class="page" id="page-logs" hidden>
-      <header class="page-head">
-        <h1>Detection Logs</h1>
-        <div class="toolbar">
-          <select id="log-camera" aria-label="Camera"><option value="">All cameras</option></select>
-          <select id="log-type" aria-label="Event type"><option value="">All events</option></select>
-          <button type="button" class="btn" id="log-refresh">Refresh</button>
-        </div>
-      </header>
-      <div class="card table-wrap">
-        <table class="log-table">
-          <thead><tr><th>Time</th><th>Camera</th><th>Track / Guest</th><th>Activity</th><th>Confidence</th></tr></thead>
-          <tbody id="log-body"></tbody>
-        </table>
-        <div class="table-foot"><button type="button" class="btn" id="log-more">Load older</button><span class="muted" id="log-note"></span></div>
-      </div>
-    </section>
-
-    <!-- Analytics -->
-    <section class="page" id="page-analytics" hidden>
-      <header class="page-head"><h1>Analytics</h1><button type="button" class="btn" id="an-refresh">Refresh</button></header>
-      <div class="card" id="peak-arrival">
-        <h2 class="card-title">Peak arrival</h2>
-        <p class="muted" id="peak-note">Confirmed entries, every 15 minutes.</p>
-        <div class="peak-layout">
-          <div id="peak-summary" class="peak-summary"></div>
-          <div class="peak-chart-wrap">
-            <p class="peak-label" id="peak-label"></p>
-            <div id="peak-chart" class="chart"></div>
-          </div>
-        </div>
-      </div>
-      <div class="card"><h2 class="card-title">Guests over time</h2><div id="chart" class="chart"></div></div>
-      <div class="two">
-        <div class="card"><h2 class="card-title">Per camera</h2><div class="table-wrap"><table class="log-table" id="an-cams"></table></div></div>
-        <div class="card"><h2 class="card-title">Zones (different guests seen)</h2><div id="an-zones"></div>
-          <h2 class="card-title" style="margin-top:16px">Activity by type</h2><div id="an-types"></div></div>
-      </div>
-    </section>
-
-    <!-- Settings -->
-    <section class="page" id="page-settings" hidden>
-      <header class="page-head"><h1>Settings</h1></header>
-      <div class="card">
-        <fieldset class="theme-pick" aria-describedby="theme-note">
-          <legend>Appearance</legend>
-          <p class="muted" id="theme-note">Light, dark, or match this computer.</p>
-          <div class="theme-options">
-            <label class="theme-opt"><input type="radio" name="theme" value="light"><span>Light</span></label>
-            <label class="theme-opt"><input type="radio" name="theme" value="dark"><span>Dark</span></label>
-            <label class="theme-opt"><input type="radio" name="theme" value="system"><span>System</span></label>
-          </div>
-        </fieldset>
-      </div>
-      <div class="card"><h2 class="card-title">Current settings</h2><table class="kv" id="settings-table"></table></div>
-      <div class="card help">
-        <h2 class="card-title">Changing settings</h2>
-        <p>Events are created and started on the <a href="#events">Events</a> page, and cameras are added on the <a href="#cameras">Cameras</a> page. Other settings live in the <code>.env</code> file in the Headcounter folder: open it with Notepad, change a value, then run <code>hc restart</code> (Windows) or <code>sudo systemctl restart headcounter-processor headcounter-dashboard</code> (Ubuntu).</p>
-        <h2 class="card-title">Forgot the dashboard password?</h2>
-        <p>On the Headcounter computer, open a command window in the Headcounter folder and run <code>hc reset-password</code> (Windows) or <code>sudo /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --restart</code> (Ubuntu). It prints a new password.</p>
-      </div>
-    </section>
-  </main>
+  <main class="main" id="main" tabindex="-1"></main>
 </div>
 
-<!-- Add / edit camera -->
-<dialog id="cam-dialog">
-  <form id="cam-form" method="dialog">
-    <h2 id="cam-dialog-title">Add camera</h2>
-    <div class="form-grid">
-      <label>Camera name<input name="name" required placeholder="Main entrance"></label>
-      <label>Location / zone<input name="location" placeholder="Gate 1"></label>
-      <label class="wide">Camera link (RTSP)
-        <input name="source" required autocomplete="off" spellcheck="false" placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/102">
-        <small class="muted" id="source-hint">The link and password stay on the Headcounter computer and are never shown again. When editing, leave **** to keep the saved password.</small>
-      </label>
-      <fieldset class="wide role-pick"><legend>Camera role (choose one)</legend>
-        <label class="role-opt"><input type="radio" name="role" value="entry" checked><b>ENTRY</b><small>Counts people coming IN across the line</small></label>
-        <label class="role-opt"><input type="radio" name="role" value="exit"><b>EXIT</b><small>Counts people going OUT across the line</small></label>
-        <label class="role-opt"><input type="radio" name="role" value="monitoring"><b>MONITORING</b><small>Hall, buffet, stage: recognises guests, never counts entries or exits</small></label>
-      </fieldset>
-      <label>AI frames per second<input name="detection_fps" type="number" min="0.2" max="30" step="any" placeholder="default"></label>
-      <label class="chk"><input type="checkbox" name="enabled" checked> Camera processing on</label>
-      <label class="chk"><input type="checkbox" name="detection" checked> AI person detection on</label>
+<!-- Create event -->
+<dialog id="event-dialog" aria-labelledby="event-dialog-title">
+  <form id="event-form" method="dialog" novalidate>
+    <h2 id="event-dialog-title">Create event</h2>
+    <p class="dialog-sub">Each wedding or function gets its own guests, photos and activity. Nothing is shared between events.</p>
+    <div class="fields">
+      <label class="field">Event name<input name="name" maxlength="120" required autocomplete="off" placeholder="Sharma Wedding…"></label>
+      <label class="field">Host<input name="host" maxlength="120" required autocomplete="off" placeholder="Sharma family…"></label>
+      <label class="field">Date<input name="event_date" type="date" required></label>
+      <label class="check"><input type="checkbox" name="use_saved_cameras" checked> <span id="event-cams-note">Use the cameras from Camera Setup</span></label>
     </div>
-    <div class="test-row">
-      <button type="button" class="btn" id="test-btn">Test connection</button>
-      <span id="test-result" class="muted"></span>
-    </div>
-    <div class="zone-editor">
-      <div class="zone-tools">
-        <button type="button" class="btn" id="draw-line">Redraw line</button>
-        <button type="button" class="btn" id="swap-side">Swap inside / outside</button>
-        <button type="button" class="btn" id="draw-zone">Draw zone</button>
-        <button type="button" class="btn" id="finish-zone" hidden>Finish zone</button>
-        <span id="draw-help" class="muted"></span>
-      </div>
-      <div class="zone-canvas"><img id="zone-img" alt=""><div class="zone-empty muted" id="zone-empty">Click “Test connection” to see the camera picture here.</div><canvas id="zone-canvas"></canvas></div>
-      <p class="muted" id="line-preview"></p>
-      <ul id="zone-list" class="zone-list"></ul>
-    </div>
-    <p id="form-error" class="error" role="alert"></p>
+    <p class="form-error" id="event-error" role="alert"></p>
     <div class="dialog-actions">
-      <button type="button" class="btn danger" id="delete-camera" hidden>Remove camera</button>
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary" id="event-create">Create event</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Add / edit camera (Camera Setup, or one event's own copy) -->
+<dialog id="cam-dialog" class="wide" aria-labelledby="cam-dialog-title">
+  <form id="cam-form" method="dialog" novalidate>
+    <h2 id="cam-dialog-title">Add camera</h2>
+    <p class="dialog-sub" id="cam-dialog-sub"></p>
+    <div class="cam-form-grid">
+      <div class="fields">
+        <label class="field">Camera name<input name="name" required maxlength="60" autocomplete="off" placeholder="Main Entrance…"></label>
+        <label class="field">Zone<input name="location" maxlength="60" autocomplete="off" placeholder="Entry, Hall, Buffet…"><small>Shown on guest photos, e.g. GUEST ENTERED HALL.</small></label>
+        <label class="field">Camera link (RTSP)
+          <input name="source" required autocomplete="off" spellcheck="false" inputmode="url" placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/102">
+          <small id="source-hint">Stays on this computer. The password is never shown again; leave **** to keep the saved one.</small>
+        </label>
+        <fieldset class="field roles"><legend>Role</legend>
+          <label class="role"><input type="radio" name="role" value="entry" checked><span><b>Entry</b><small>Counts people coming in across the line</small></span></label>
+          <label class="role"><input type="radio" name="role" value="exit"><span><b>Exit</b><small>Counts people going out across the line</small></span></label>
+          <label class="role"><input type="radio" name="role" value="monitoring"><span><b>Monitoring</b><small>Hall, buffet, stage: recognises guests, never counts</small></span></label>
+        </fieldset>
+        <div class="field-row">
+          <label class="check"><input type="checkbox" name="enabled" checked> <span>Enabled</span></label>
+          <label class="check"><input type="checkbox" name="detection" checked> <span>Person detection</span></label>
+        </div>
+        <label class="field">AI frames per second<input name="detection_fps" type="number" min="0.2" max="30" step="any" inputmode="decimal" placeholder="Default"></label>
+      </div>
+      <div class="cam-picture">
+        <div class="test-row">
+          <button type="button" class="btn" id="test-btn">Test connection</button>
+          <span id="test-result" class="test-result" aria-live="polite"></span>
+        </div>
+        <div class="zone-canvas"><img id="zone-img" alt=""><div class="zone-empty" id="zone-empty">Test the connection to see the camera picture here.</div><canvas id="zone-canvas" aria-label="Counting line editor"></canvas></div>
+        <div class="zone-tools">
+          <button type="button" class="btn small" id="draw-line">Redraw line</button>
+          <button type="button" class="btn small" id="swap-side">Swap inside / outside</button>
+          <button type="button" class="btn small" id="draw-zone">Draw area</button>
+          <button type="button" class="btn small" id="finish-zone" hidden>Finish area</button>
+        </div>
+        <p class="hint" id="draw-help"></p>
+        <p class="hint" id="line-preview"></p>
+        <ul id="zone-list" class="zone-list"></ul>
+      </div>
+    </div>
+    <p id="form-error" class="form-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn danger-quiet" id="delete-camera" hidden>Remove camera</button>
       <span class="spacer"></span>
-      <button type="button" class="btn" id="cancel-camera">Cancel</button>
-      <button type="submit" class="btn primary" id="save-camera">Save</button>
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary" id="save-camera">Save camera</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Confirm (optionally: type a word to confirm) -->
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <form id="confirm-form" method="dialog" novalidate>
+    <h2 id="confirm-title"></h2>
+    <div class="dialog-sub" id="confirm-body"></div>
+    <label class="field" id="confirm-type-wrap" hidden><span id="confirm-type-label"></span><input id="confirm-type" autocomplete="off" spellcheck="false"></label>
+    <p class="form-error" id="confirm-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn" id="confirm-ok"></button>
     </div>
   </form>
 </dialog>

@@ -19,11 +19,15 @@ Layout on disk (see storage.py):
 
 from __future__ import annotations
 
+import logging
 import threading
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+log = logging.getLogger(__name__)
 
 Box = tuple[float, float, float, float]  # x1, y1, x2, y2 in pixels
 
@@ -197,3 +201,277 @@ def write_jpeg_atomic(path: Path, img: np.ndarray, quality: int = 92) -> None:
     from .storage import write_bytes_atomic
 
     write_bytes_atomic(path, buf.tobytes())
+
+
+# ---------------------------------------------------------------------------
+# Several photos per guest per zone, captured off the tracking thread.
+# ---------------------------------------------------------------------------
+
+@dataclass
+class _ZoneShots:
+    saved: int = 0                 # photos already kept for this guest in this zone
+    next_index: int = 1            # next number in the file name (_01, _02 ...)
+    next_slot: int = 1             # next database slot for (guest, camera)
+    last_saved_at: float | None = None
+    pending: tuple | None = None   # (img, score, first_seen_at, zone) best crop of the current moment
+
+
+class PhotoCapture:
+    """Keeps about PHOTOS_PER_CAMERA photos of each confirmed guest in each
+    camera zone (G-0001_ENTRY_01.jpg, _02, _03, G-0001_HALL_01.jpg ...).
+
+    The camera loop only hands over the frame and the person's box
+    (``offer_frame``, a non-blocking put on a bounded queue). A background
+    thread does the rest: quality checks and cropping (the same rules as
+    BestShotKeeper: whole person, alone, sharp, big enough), choosing the best
+    crop of each moment, JPEG encoding, the atomic file write and the database
+    row. If the queue is full the offer is dropped and counted, so photo work
+    can never slow down tracking, and a failure here never stops the cameras.
+
+    Moments: the best crop within PHOTO_MIN_GAP_SECONDS becomes one photo, and
+    the next photo comes from a later moment, so the photos of one zone are
+    different poses rather than near-identical frames. Saved photos are never
+    replaced or overwritten.
+    """
+
+    def __init__(self, storage, store=None, keeper: BestShotKeeper | None = None, per_zone: int = 3,
+                 min_gap_seconds: float = 2.0, queue_size: int = 64, on_saved=None, exporter=None,
+                 start: bool = True):
+        import queue
+
+        self.storage = storage
+        self.store = store
+        self.keeper = keeper or BestShotKeeper(storage)
+        self.per_zone = max(1, int(per_zone))
+        self.min_gap = max(0.1, float(min_gap_seconds))
+        self.on_saved = on_saved
+        self.exporter = exporter
+        self._q: queue.Queue = queue.Queue(maxsize=max(1, queue_size))
+        self._shots: dict[tuple[str, str], _ZoneShots] = {}
+        self._removed: set[str] = set()
+        self._removed_lock = threading.Lock()
+        self.dirty: deque[str] = deque()
+        self.stats = {"offered": 0, "dropped": 0, "rejected": 0, "saved": 0, "errors": 0,
+                      "busy_ms_total": 0.0, "jobs": 0, "max_job_ms": 0.0}
+        self._stop = threading.Event()
+        self._idle = threading.Event()
+        self._idle.set()
+        self._thread = None
+        if start:
+            self._thread = threading.Thread(target=self._run, name="photo-capture", daemon=True)
+            self._thread.start()
+
+    # -- camera loop side (must stay cheap) ----------------------------------------
+    def offer_frame(self, person_id: str, camera_id: str, zone: str, image: np.ndarray, box: Box,
+                    others: list[Box], now: float) -> bool:
+        return self._put(("frame", person_id, camera_id, zone, image, box, list(others), now))
+
+    def offer_crop(self, person_id: str, camera_id: str, zone: str, img: np.ndarray, score: float, now: float) -> bool:
+        return self._put(("crop", person_id, camera_id, zone, img, score, now))
+
+    def _put(self, job) -> bool:
+        import queue
+
+        self.stats["offered"] += 1
+        if self._removed and job[1] in self._removed:
+            return False
+        try:
+            self._q.put_nowait(job)
+            self._idle.clear()
+            return True
+        except queue.Full:
+            self.stats["dropped"] += 1
+            return False
+
+    def forget(self, person_id: str) -> None:
+        """A guest deleted or merged on the website: no more photos for them."""
+        with self._removed_lock:
+            self._removed.add(person_id)
+        self._put(("forget", person_id))
+
+    def load(self, rows) -> None:
+        """Restore counts after a restart from (person, camera, slot, path) rows,
+        so a guest never gets more than the usual number per zone and file
+        numbers carry on instead of reusing a name."""
+        import re
+
+        for person_id, camera_id, slot, path in rows:
+            s = self._shots.setdefault((person_id, camera_id), _ZoneShots())
+            s.saved += 1
+            s.next_slot = max(s.next_slot, int(slot) + 1)
+            m = re.search(r"_([0-9]{2,})\.jpg$", str(path or ""))
+            if m:
+                s.next_index = max(s.next_index, int(m.group(1)) + 1)
+
+    @property
+    def queue_size(self) -> int:
+        return self._q.qsize()
+
+    def summary(self) -> dict:
+        jobs = max(1, self.stats["jobs"])
+        return {"queue": self.queue_size, "queue_max": self._q.maxsize, "offered": self.stats["offered"],
+                "dropped": self.stats["dropped"], "saved": self.stats["saved"], "errors": self.stats["errors"],
+                "avg_job_ms": round(self.stats["busy_ms_total"] / jobs, 2), "max_job_ms": round(self.stats["max_job_ms"], 2)}
+
+    def drain(self, timeout: float = 10.0) -> bool:
+        """Wait until every offered job is handled and the last moments are
+        saved (used when an event stops, and by tests)."""
+        import time as _t
+
+        if self._thread is None:
+            self._work_all()
+            self._flush_all()
+            return True
+        try:
+            self._q.put(("flush",), timeout=timeout)  # blocking: a full queue must not skip the final save
+            self._idle.clear()
+        except Exception:  # noqa: BLE001
+            return False
+        deadline = _t.monotonic() + timeout
+        while _t.monotonic() < deadline:
+            if self._q.unfinished_tasks == 0 and self._idle.is_set():
+                return True
+            _t.sleep(0.01)
+        return False
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self.drain(timeout)
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    # -- background thread -------------------------------------------------------------
+    def _run(self) -> None:
+        import queue
+        import time as _t
+
+        while not self._stop.is_set():
+            try:
+                job = self._q.get(timeout=0.5)
+            except queue.Empty:
+                self._flush_all()  # quiet camera: save the moments still open
+                self._idle.set()
+                continue
+            t0 = _t.perf_counter()
+            try:
+                self._handle(job)
+            except Exception as exc:  # noqa: BLE001 - a photo problem must never stop anything else
+                self.stats["errors"] += 1
+                log.warning("photo capture: %s", exc)
+            finally:
+                ms = (_t.perf_counter() - t0) * 1000
+                self.stats["busy_ms_total"] += ms
+                self.stats["jobs"] += 1
+                self.stats["max_job_ms"] = max(self.stats["max_job_ms"], ms)
+                self._q.task_done()
+                if self._q.unfinished_tasks == 0:
+                    self._idle.set()
+
+    def _work_all(self) -> None:
+        import queue
+
+        while True:
+            try:
+                job = self._q.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                self._handle(job)
+            finally:
+                self._q.task_done()
+
+    def _handle(self, job) -> None:
+        kind = job[0]
+        if kind == "flush":
+            self._flush_all()
+            return
+        if kind == "forget":
+            pid = job[1]
+            for key in [k for k in self._shots if k[0] == pid]:
+                del self._shots[key]
+            return
+        if kind == "frame":
+            _, pid, cam, zone, image, box, others, now = job
+            cand = self.keeper.candidate(image, box, others)
+            if cand is None:
+                self.stats["rejected"] += 1
+                return
+            img, score = cand
+        else:
+            _, pid, cam, zone, img, score, now = job
+        if pid in self._removed:
+            return
+        self._consider(pid, cam, zone, img, score, now)
+
+    def _consider(self, pid: str, cam: str, zone: str, img: np.ndarray, score: float, now: float) -> None:
+        s = self._shots.setdefault((pid, cam), _ZoneShots())
+        if s.saved >= self.per_zone:
+            return
+        if s.pending is not None:
+            p_img, p_score, p_start, p_zone = s.pending
+            if now - p_start < self.min_gap:
+                if score > p_score:
+                    s.pending = (img, score, p_start, zone)
+                return
+            self._commit(pid, cam, s)  # that moment is over: keep its best crop
+            if s.saved >= self.per_zone:
+                return
+        if s.last_saved_at is not None and now - s.last_saved_at < self.min_gap:
+            return  # same moment as the last photo
+        s.pending = (img, score, now, zone)
+
+    def _flush_all(self) -> None:
+        for (pid, cam), s in list(self._shots.items()):
+            if s.pending is not None:
+                try:
+                    self._commit(pid, cam, s)
+                except Exception as exc:  # noqa: BLE001
+                    self.stats["errors"] += 1
+                    log.warning("photo capture: %s", exc)
+
+    def _commit(self, pid: str, cam: str, s: _ZoneShots) -> None:
+        import cv2
+
+        from .storage import write_bytes_new
+
+        img, score, at, zone = s.pending
+        s.pending = None
+        if pid in self._removed:
+            return
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        if not ok:
+            raise IOError("JPEG encode failed")
+        data = buf.tobytes()
+        for _ in range(100):
+            path = self.storage.zone_photo_path(pid, zone or cam, s.next_index)
+            s.next_index += 1
+            if write_bytes_new(path, data):
+                break
+        else:
+            raise IOError(f"no free photo name for {pid} in {zone}")
+        slot = s.next_slot
+        s.next_slot += 1
+        s.saved += 1
+        s.last_saved_at = at
+        if pid in self._removed:  # deleted while we were writing: leave nothing behind
+            path.unlink(missing_ok=True)
+            return
+        res = PhotoResult(pid, cam, str(path), score, img.shape[1], img.shape[0], slot)
+        if self.store is not None:
+            try:
+                self.store.upsert_photo(pid, cam, str(path), score, img.shape[1], img.shape[0], slot,
+                                        zone=zone, captured_at=at)
+            except TypeError:  # an older store without zone/time columns
+                self.store.upsert_photo(pid, cam, str(path), score, img.shape[1], img.shape[0], slot)
+        self.stats["saved"] += 1
+        self.dirty.append(pid)
+        if self.exporter is not None:
+            try:
+                self.exporter.on_photo(pid, cam, str(path), score)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("photo export: %s", exc)
+        if self.on_saved is not None:
+            try:
+                self.on_saved(res, zone, at)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("photo event: %s", exc)

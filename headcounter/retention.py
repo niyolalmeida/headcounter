@@ -32,23 +32,26 @@ def _old_dirs(parent: Path, cutoff: float):
             yield d
 
 
-def sweep_events(events_dir: str | Path, cutoff: float, dry_run: bool = False) -> int:
-    """Remove People folders (and review photos) older than `cutoff`."""
+def sweep_events(events_dir: str | Path, cutoff: float, dry_run: bool = False,
+                 cutoffs: dict[str, float] | None = None) -> int:
+    """Remove People folders (and review photos) older than `cutoff`, or than
+    the event's own cutoff in `cutoffs` (event folder name -> time)."""
     root = Path(events_dir)
     removed = 0
     if not root.exists():
         return 0
     for event_dir in [d for d in root.iterdir() if d.is_dir()]:
+        event_cutoff = (cutoffs or {}).get(event_dir.name, cutoff)
         people = event_dir / "People"
         if people.is_dir():
-            for d in list(_old_dirs(people, cutoff)):
+            for d in list(_old_dirs(people, event_cutoff)):
                 removed += 1
                 if not dry_run:
                     shutil.rmtree(d, ignore_errors=True)
         review = event_dir / "Review"
         if review.is_dir() and not dry_run:
             for f in review.glob("*.jpg"):
-                if f.stat().st_mtime < cutoff:
+                if f.stat().st_mtime < event_cutoff:
                     f.unlink(missing_ok=True)
         if not dry_run:
             for d in (people, review, event_dir):
@@ -87,7 +90,7 @@ def sweep_disk(photo_root: str | Path, cutoff: float, dry_run: bool = False) -> 
 def purge_database(db, events_dir: str | Path, retention_days: int, dry_run: bool = False) -> int:
     rows = db.execute(
         """SELECT e.slug, p.event_id, p.id FROM persons p JOIN events e ON e.id = p.event_id
-           WHERE p.last_seen < now() - make_interval(days => %s)""",
+           WHERE p.last_seen < now() - make_interval(days => COALESCE(e.retention_days, %s))""",
         (retention_days,),
         fetch="all",
     )
@@ -111,7 +114,9 @@ def purge_database(db, events_dir: str | Path, retention_days: int, dry_run: boo
         db.execute("DELETE FROM camera_tracks WHERE last_seen < now() - make_interval(days => %s)", (retention_days,))
     if not dry_run and rows:
         # ON DELETE CASCADE removes embeddings, sightings and photo rows.
-        db.execute("DELETE FROM persons WHERE last_seen < now() - make_interval(days => %s)", (retention_days,))
+        # Each event may keep photos for its own number of days (Event Settings).
+        db.execute("""DELETE FROM persons p USING events e WHERE e.id = p.event_id
+                      AND p.last_seen < now() - make_interval(days => COALESCE(e.retention_days, %s))""", (retention_days,))
         db.execute(
             """DELETE FROM events e WHERE e.started_at < now() - make_interval(days => %s)
                AND NOT EXISTS (SELECT 1 FROM persons p WHERE p.event_id = e.id)""",
@@ -132,12 +137,18 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     s = Settings()
     n_db = 0
+    cutoffs: dict[str, float] = {}
     if not args.no_db:
         from .db import Database
+        from .storage import safe_name
 
-        n_db = purge_database(Database(s.database_url), events_root(s), s.retention_days, args.dry_run)
+        database = Database(s.database_url)
+        n_db = purge_database(database, events_root(s), s.retention_days, args.dry_run)
+        for slug, days in database.execute("SELECT slug, retention_days FROM events WHERE retention_days IS NOT NULL",
+                                           fetch="all") or []:
+            cutoffs[safe_name(slug)] = time.time() - int(days) * 86400
     cutoff = time.time() - s.retention_days * 86400
-    n_disk = sweep_events(events_root(s), cutoff, args.dry_run) + sweep_disk(s.photo_root, cutoff, args.dry_run)
+    n_disk = sweep_events(events_root(s), cutoff, args.dry_run, cutoffs) + sweep_disk(s.photo_root, cutoff, args.dry_run)
     verb = "would delete" if args.dry_run else "deleted"
     log.info("%s %d guests from the database and %d leftover photo folders (older than %d days)", verb, n_db, n_disk, s.retention_days)
 

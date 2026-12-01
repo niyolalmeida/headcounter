@@ -112,7 +112,7 @@ class Settings:
     photo_min_height_px: int = field(default_factory=lambda: _env_int("PHOTO_MIN_HEIGHT_PX", 160))
     photo_replace_margin: float = field(default_factory=lambda: _env_float("PHOTO_REPLACE_MARGIN", 0.05))
     # Snapshots kept per guest per camera (the best, taken at different moments).
-    photos_per_camera: int = field(default_factory=lambda: max(1, _env_int("PHOTOS_PER_CAMERA", 5)))
+    photos_per_camera: int = field(default_factory=lambda: max(1, _env_int("PHOTOS_PER_CAMERA", 3)))
     photo_min_gap_seconds: float = field(default_factory=lambda: _env_float("PHOTO_MIN_GAP_SECONDS", 2.0))
 
     retention_days: int = field(default_factory=lambda: _env_int("RETENTION_DAYS", 21))

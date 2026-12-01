@@ -90,11 +90,27 @@ index on it).
 
 ### Live camera monitoring
 
-The dashboard has a sidebar: **All events**, **Current Event** (the counts), **People**
-(one folder per guest, and the review queue), **Cameras**, **Settings**, and
-under "More" **Detection Logs** and **Analytics**.
+The dashboard has two levels (design notes: [docs/design-system.md](docs/design-system.md)):
 
-* **Cameras** shows every camera in a grid (or one at a time, or full
+* The main menu: **Events** (every event, today's first, with unique guests,
+  entries and cameras online), **Camera Setup** (the venue's cameras, set up
+  once) and **Settings** (appearance, privacy, this computer).
+* Inside an event: **Overview** (unique guests, inside now, confirmed
+  entries and exits, then what was *not* counted, zone observations and raw
+  detections, guests per zone, live activity, camera status, peak arrival),
+  **Live cameras**, **People** (this event's guests only, and its review
+  queue), **Activity** and **Event settings** (details, this event's own
+  copy of the cameras, consent notice, photo retention, export).
+
+Camera Setup: add each camera once (name, zone, RTSP link, role, counting
+line) and test it. Every new event copies the *enabled* cameras into its own
+rows. Editing or removing a camera in Camera Setup never changes an event
+that already exists or is running; an event can change its own copy (for
+example a different zone name or line) in Event settings, and **Reset**
+copies it from Camera Setup again. On the first start after updating, Camera
+Setup is filled once from the most recent event that had cameras.
+
+* **Live cameras** shows every camera of the event in a grid (or one at a time, or full
   screen) with its live video, status (ONLINE / CONNECTING / OFFLINE /
   DISABLED), FPS, people in view, and an overlay box per person.
 * Cameras are added (**Add camera**), tested, edited, switched on/off and
@@ -232,19 +248,26 @@ Higher means stricter: fewer wrong merges, more reviews.
 ### People folders
 
 ```
-data/events/<Event ID>/People/GUEST_001/photos/GUEST_001_<camera>.jpg
-                                              /GUEST_001_<camera>_2.jpg ... _5.jpg
+data/events/<Event ID>/People/GUEST_001/photos/G-0001_ENTRY_01.jpg
+                                              /G-0001_ENTRY_02.jpg  G-0001_HALL_01.jpg ...
                                        /metadata.json
                      /People/GUEST_002/...
                           /Review/review_<n>.jpg   (uncertain, waiting for review)
 ```
 
-* A folder is created only when a person is confirmed. Up to
-  `PHOTOS_PER_CAMERA` (default 5) photos per camera, each a crop of only that
-  person (sharp, large, not overlapped, not cut off at the left, right or
-  top), at least `PHOTO_MIN_GAP_SECONDS` (default 2) apart. A clearly better
-  shot of the same moment replaces that moment's photo; once all are taken,
-  only a clearly better shot replaces the weakest.
+* A folder is created only when a person is confirmed. Guests are shown as
+  codes like `G-0001` (the database keeps `GUEST_001`); codes start again at
+  G-0001 in every event.
+* Up to `PHOTOS_PER_CAMERA` (default 3) photos per zone (the camera's zone
+  name, e.g. ENTRY, HALL, BUFFET), each a crop of only that person (sharp,
+  large, not overlapped, not cut off), from moments at least
+  `PHOTO_MIN_GAP_SECONDS` (default 2) apart; the best crop of each moment is
+  kept. The People page labels them GUEST ENTERED, GUEST ENTERED HALL,
+  GUEST ENTERED BUFFET, GUEST AT EXIT.
+* Photos are saved by a background worker with a bounded queue, never in
+  the camera loop: if the disk is slow, photos are skipped, cameras keep
+  running. A saved photo is never overwritten; numbering continues after a
+  restart.
 * `metadata.json` holds the ID, event, first/last detected, cameras, status
   (Inside/Exited/Unknown), entries and exits, the entry/exit history, and
   for each photo its camera, time saved, quality score and size. PostgreSQL is the source of
@@ -396,12 +419,17 @@ journey is checked in a real browser by `tests/frontend/journey_check.js`
 See "People folders" above for the layout. In short:
 
 * One folder per confirmed guest, containing only that guest.
-* Up to 5 photos per camera (`photos/GUEST_001_entrance.jpg`, `_2.jpg` ...),
-  taken a few seconds apart; the weakest is replaced only when a clearly
-  better shot comes along (sharper, larger, whole body in view).
+* Up to 3 photos per zone (`photos/G-0001_ENTRY_01.jpg`, `_02.jpg` ...),
+  from separate moments a few seconds apart.
 * Crops where another person overlaps the guest are skipped, so photos never
   show two people.
-* The People page shows every guest folder with its photos. To pack an
+* Each event's People page shows only that event's guests: search by code,
+  filter by zone, sort by entry or last seen. A guest's page groups the
+  photos by zone with times, the zone history and the visit timeline, and
+  can download the photos. **Delete profile** (type the code to confirm)
+  removes a guest's photos and appearance data for a privacy request, and
+  keeps entry/exit totals. **Event settings → Export** downloads a guest
+  list, all crossings, the cameras and the photos (no paths, no passwords). To pack an
   event for upload elsewhere: `python -m headcounter.fotoowl zip --event <slug>`.
 
 ---
@@ -556,11 +584,14 @@ headcounter/
   photos.py      best photo per guest per camera
   storage.py     People folders on disk (atomic writes)
   people_api.py  People page and review queue API
+  event_people_api.py  one event's overview, guests, profiles, photos, export
+  camera_setup.py      permanent Camera Setup; copies cameras into new events
+  camera_setup_api.py  Camera Setup API
   pipeline.py    main loop, camera workers, health, checkpoints
   camera_manager.py  add/edit/remove cameras (database; YAML for replays), link checks and masking
   events.py      live hub and activity events
   live_server.py processor's private live link (video + updates)
-  cameras_api.py Cameras page API, WebSocket, video proxy, logs, analytics
+  cameras_api.py live cameras API, WebSocket, video proxy, logs, analytics
   admin.py       reset-password
   db.py          PostgreSQL storage
   live.py        live numbers in Redis

@@ -397,7 +397,7 @@ def test_processor_end_to_end_with_postgres(store, tmp_path):
     p2.maybe_checkpoint(600, force=True)
     assert p2.snapshot()["unique_guests"] == 1
     assert sorted(f.name for f in disk.person_dir("GUEST_001").rglob("*") if f.is_file()) == [
-        "GUEST_001_entrance.jpg", "GUEST_001_hall.jpg", "metadata.json"]
+        "G-0001_ENTRANCE_01.jpg", "G-0001_HALL_01.jpg", "metadata.json"]
     rows = store.db.execute("SELECT status FROM camera_tracks WHERE event_id = %s ORDER BY id", (store.event_id,), fetch="all")
     assert {r[0] for r in rows} <= {"new", "matched"}
     assert len(store.load_embeddings()) >= 1
