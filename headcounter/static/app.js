@@ -1733,7 +1733,8 @@ function renderPeople(body, ev, r) {
   const line = h("p", { class: "result-line", "aria-live": "polite" }, "");
   const grid = h("div", { class: "guest-grid" }, Array.from({ length: 8 }, () => h("div", { class: "card skel", style: "aspect-ratio:3/4.9" })));
   const pager = h("div", { class: "pager" });
-  body.append(h("div", { class: "page-head" }, h("div", { class: "toolbar" }, search, zoneSel, sortSel), h("div", { class: "actions" }, reviewLink)), line, grid, pager);
+  const dl = downloadDataButton(ev);
+  body.append(h("div", { class: "page-head" }, h("div", { class: "toolbar" }, search, zoneSel, sortSel), h("div", { class: "actions" }, reviewLink, dl.button)), line, grid, pager);
   let timer = null;
   async function load() {
     const params = new URLSearchParams({ q: st.q, zone: st.zone, sort: st.sort, order: st.sort === "last" ? "desc" : "asc", limit: PAGE_SIZE, offset: st.offset });
@@ -1745,6 +1746,7 @@ function renderPeople(body, ev, r) {
     zoneSel.value = st.zone;
     grid.innerHTML = ""; pager.innerHTML = "";
     const filtered = st.q || st.zone;
+    if (!filtered) dl.setTotal(d.total);
     line.textContent = d.total ? `${plural(d.total, "guest")}${filtered ? " match" : " in this event"}` : "";
     if (!d.people.length) {
       grid.append(h("div", { class: "card empty", style: "grid-column:1/-1" },
@@ -1770,6 +1772,33 @@ function renderPeople(body, ev, r) {
     let t = null;
     onLive((m) => { if ((m.events || []).some((e) => ["guest_new", "photo_captured", "guest_merged"].includes(e.type)) && st.offset === 0) { clearTimeout(t); t = setTimeout(load, 3000); } });
   }
+}
+/* "Download Data": the server builds one ZIP of every guest of this event
+   (not just the visible page or filter), then the browser downloads it. */
+function downloadDataButton(ev) {
+  const label = h("span", null, "Download Data");
+  const button = h("button", { type: "button", class: "btn", disabled: true, title: "Checking guests…" }, label);
+  let busy = false, total = null;
+  const setTotal = (n) => { total = n; if (!busy) { button.disabled = !n; button.title = n ? `ZIP of all ${plural(n, "guest")} with their photos` : "No people recorded yet"; } };
+  api(`/api/events/${enc(ev.slug)}/people?limit=1`).then((d) => setTotal(d.total)).catch(() => setTotal(null));
+  button.onclick = async () => {
+    if (busy) return;
+    busy = true; button.disabled = true; button.setAttribute("aria-busy", "true"); button.classList.add("is-busy");
+    label.textContent = "Preparing ZIP…";
+    try {
+      const r = await api(`/api/events/${enc(ev.slug)}/people-export`, { method: "POST" });
+      const a = h("a", { href: r.download_url, download: r.filename, hidden: true });
+      document.body.append(a); a.click(); a.remove();
+      toast(`Downloading ${r.filename}: ${plural(r.guests, "guest")}, ${plural(r.photos, "photo")}` +
+        (r.skipped ? `. ${plural(r.skipped, "photo")} could not be read and ${r.skipped === 1 ? "is" : "are"} listed in export_report.txt.` : "."));
+    } catch (e) {
+      toast(`The download could not be prepared: ${e.message}`);
+    } finally {
+      busy = false; button.removeAttribute("aria-busy"); button.classList.remove("is-busy");
+      label.textContent = "Download Data"; setTotal(total);
+    }
+  };
+  return { button, setTotal };
 }
 function guestCard(ev, p) {
   return h("a", { class: "card guest", href: `#/e/${enc(ev.slug)}/people/${p.person_id}`, "aria-label": `Guest ${p.code}` },
