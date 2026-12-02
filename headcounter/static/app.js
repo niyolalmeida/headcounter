@@ -29,8 +29,16 @@ function h(tag, attrs, ...kids) {
   return e;
 }
 const enc = encodeURIComponent;
+function goLogin() {
+  if (!location.pathname.endsWith("/login")) location.assign("/login");
+}
+async function logout() {
+  try { await fetch("/logout", { method: "POST" }); } catch (e) { /* still leave the page */ }
+  location.assign("/login");
+}
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  if (r.status === 401) { goLogin(); throw new Error("Login required"); }
   if (!r.ok) {
     let msg = r.statusText || `Error ${r.status}`;
     let detail = null;
@@ -313,7 +321,12 @@ function connectCameras(event = S.wsEvent || "") {
     }
     for (const fn of liveListeners) { try { fn(m); } catch (err) { console.error(err); } }
   };
-  ws.onclose = () => { if (S.ws !== ws) return; setProcessor(false); setTimeout(() => { if (S.ws === ws) { S.ws = null; connectCameras(); } }, 3000); };
+  ws.onclose = (ev) => {
+    if (S.ws !== ws) return;
+    if (ev.code === 4401) { goLogin(); return; }
+    setProcessor(false);
+    setTimeout(() => { if (S.ws === ws) { S.ws = null; connectCameras(); } }, 3000);
+  };
 }
 function onLive(fn) { liveListeners.add(fn); S.cleanups.push(() => liveListeners.delete(fn)); }
 function every(ms, fn) { const t = setInterval(fn, ms); S.cleanups.push(() => clearInterval(t)); }
@@ -383,6 +396,7 @@ function setDrawer(open) {
   $("menu-open").setAttribute("aria-expanded", String(open));
   if (open) $("menu-close").focus();
 }
+$("logout").onclick = logout;
 $("menu-open").onclick = () => setDrawer(true);
 $("menu-close").onclick = () => { setDrawer(false); $("menu-open").focus(); };
 $("scrim").onclick = () => setDrawer(false);

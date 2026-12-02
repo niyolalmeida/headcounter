@@ -137,6 +137,9 @@ class Settings:
     # Largest event cover photo accepted (MB).
     cover_max_mb: float = field(default_factory=lambda: _env_float("COVER_MAX_MB", 15))
 
+    # First admin, created once when the users table is empty. Sign-in after
+    # that uses the users table. The password is still part of the private
+    # link between the dashboard and the camera processor.
     dashboard_user: str = field(default_factory=lambda: _env("DASHBOARD_USER", "admin"))
     dashboard_password: str = field(default_factory=lambda: _env("DASHBOARD_PASSWORD", ""))
 

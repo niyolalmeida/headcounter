@@ -37,7 +37,7 @@ const check = (ok, what, extra = "") => {
 
 (async () => {
   const browser = await chromium.launch();
-  const ctx = await browser.newContext({ httpCredentials: { username: USER, password: PASSWORD }, viewport: { width: 1440, height: 900 } });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   const errors = [], leaked = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -54,6 +54,13 @@ const check = (ok, what, extra = "") => {
   const setup = async () => (await api(`/api/banquets/${bq}/cameras`)).body.cameras;
   const row = () => page.locator(".cam-row", { hasText: NAME });
 
+  await page.goto(`${URL}/login`);
+  await page.fill('input[name="username"]', USER);
+  await page.fill('input[name="password"]', PASSWORD);
+  await Promise.all([
+    page.waitForURL((url) => !url.pathname.endsWith("/login"), { timeout: 15000 }),
+    page.click('button[type="submit"]'),
+  ]);
   await page.goto(`${URL}/#/banquets`);
   await page.waitForSelector("main h1");
   check((await page.textContent("main h1")) === "Banquet Setup", "Banquet Setup page opens");

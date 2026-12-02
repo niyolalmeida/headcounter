@@ -51,7 +51,16 @@ async function makeImage(page, type, w = 1800, h = 1200) {
 
 (async () => {
   const browser = await chromium.launch();
-  const make = (viewport) => browser.newContext({ httpCredentials: { username: USER, password: PASSWORD }, viewport, timezoneId: "America/New_York", locale: "en-GB" });
+  const make = (viewport) => browser.newContext({ viewport, timezoneId: "America/New_York", locale: "en-GB" });
+  const signIn = async (p) => {
+    await p.goto(`${URL}/login`);
+    await p.fill('input[name="username"]', USER);
+    await p.fill('input[name="password"]', PASSWORD);
+    await Promise.all([
+      p.waitForURL((url) => !url.pathname.endsWith("/login"), { timeout: 15000 }),
+      p.click('button[type="submit"]'),
+    ]);
+  };
   const ctx = await make({ width: 1440, height: 900 });
   const page = await ctx.newPage();
   const errors = [], leaked = [];
@@ -67,6 +76,7 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   }, [path, opts]);
   const shot = async (p, name) => { if (SHOTS) await p.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: false }); };
 
+  await signIn(page);
   await page.goto(`${URL}/#/events`);
   await page.waitForSelector("main h1");
   const before = (await api("/api/event-registry")).body;
@@ -393,6 +403,7 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   const phone = await make({ width: 390, height: 844 });
   const p2 = await phone.newPage();
   p2.on("pageerror", (e) => errors.push(e.message));
+  await signIn(p2);
   await p2.goto(`${URL}/#/events`);
   await p2.waitForSelector(".ev-card");
   await p2.waitForTimeout(400);

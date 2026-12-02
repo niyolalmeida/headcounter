@@ -2,24 +2,36 @@
 
 Run:  uvicorn headcounter.api:app --host 0.0.0.0 --port 8000
 
-Everything except /healthz requires the DASHBOARD_USER / DASHBOARD_PASSWORD
-login, because the photos are of real guests.
+Everything except /healthz, /login and the font files requires a session
+cookie from the login page, because the photos are of real guests.
 """
 
 from __future__ import annotations
 
 import asyncio
+import html
 import json
-import secrets
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import HTMLResponse, Response
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from .auth import (
+    SESSION_COOKIE,
+    SESSION_DAYS,
+    authenticate,
+    create_session,
+    delete_session,
+    ensure_admin,
+    safe_next,
+    user_from_token,
+)
 from .config import Settings, load_env_file
 from .live import live_key
+
+log = logging.getLogger(__name__)
 
 load_env_file()
 settings = Settings()
@@ -37,14 +49,14 @@ async def lifespan(_app):
     import os
 
     global scheduler
+    try:
+        prepare_auth()
+    except Exception as exc:  # noqa: BLE001 - the database may come up later
+        logging.getLogger(__name__).warning("schema not applied yet: %s", exc)
     if os.environ.get("HC_SCHEDULER", "on").lower() not in ("0", "off", "false", "no"):
         from .event_schedule import EventScheduler
         from .storage import events_root as _events_root
 
-        try:
-            db().apply_schema()
-        except Exception as exc:  # noqa: BLE001 - the database may come up later
-            logging.getLogger(__name__).warning("schema not applied yet: %s", exc)
         scheduler = EventScheduler(settings.database_url, settings.scheduler_interval_seconds, _events_root(settings))
         scheduler.start()
     try:
@@ -55,26 +67,41 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Headcounter", docs_url=None, redoc_url=None, lifespan=lifespan)
-security = HTTPBasic()
 STATIC = Path(__file__).parent / "static"
 
 
-def _check(credentials: HTTPBasicCredentials) -> bool:
-    if not settings.dashboard_password:
-        return False
-    ok_user = secrets.compare_digest(credentials.username.encode(), settings.dashboard_user.encode())
-    ok_pass = secrets.compare_digest(credentials.password.encode(), settings.dashboard_password.encode())
-    return ok_user and ok_pass
+def prepare_auth() -> None:
+    """Create the login tables and, the first time, the admin from .env."""
+    database = db()
+    database.apply_schema()
+    ensure_admin(database, settings.dashboard_user, settings.dashboard_password)
 
 
-def require_login(credentials: HTTPBasicCredentials = Depends(security)) -> str:
-    if not _check(credentials):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Login required (set DASHBOARD_PASSWORD on the server)",
-            headers={"WWW-Authenticate": "Basic"},
-        )
-    return credentials.username
+def user_from_request(request: Request) -> dict | None:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return None
+    try:
+        return user_from_token(db(), token)
+    except Exception:  # noqa: BLE001 - no database, or the session tables are not there yet
+        return None
+
+
+def _login_location(request: Request) -> str:
+    path = request.url.path
+    if path in ("/", "/login"):
+        return "/login"
+    return "/login?next=" + safe_next(path)
+
+
+def require_login(request: Request) -> str:
+    user = user_from_request(request)
+    if user:
+        return user["username"]
+    path = request.url.path
+    if path.startswith("/api/") or path.startswith("/static/"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Login required")
+    raise HTTPException(status_code=status.HTTP_303_SEE_OTHER, headers={"Location": _login_location(request)})
 
 
 # -- data sources ----------------------------------------------------------------
@@ -239,15 +266,91 @@ def api_history(event: str = Query(default=None), _: str = Depends(require_login
 
 
 def ws_authorized(ws: WebSocket) -> bool:
-    # Browsers re-send the page's Basic-auth login on the WebSocket upgrade.
-    import base64
-
-    auth = ws.headers.get("authorization", "")
+    """The browser sends the session cookie on the WebSocket handshake."""
+    token = ws.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return False
     try:
-        user, _, pw = base64.b64decode(auth.split(" ", 1)[1]).decode().partition(":")
-        return _check(HTTPBasicCredentials(username=user, password=pw))
+        return user_from_token(db(), token) is not None
     except Exception:  # noqa: BLE001
         return False
+
+
+def _cookie_secure(request: Request) -> bool:
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    return proto.split(",")[0].strip() == "https"
+
+
+def set_session_cookie(response: Response, token: str, request: Request) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=SESSION_DAYS * 24 * 3600,
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(request),
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response, request: Request) -> None:
+    response.delete_cookie(SESSION_COOKIE, path="/", secure=_cookie_secure(request), httponly=True, samesite="lax")
+
+
+def login_page_html(error: str = "", username: str = "", next_path: str = "/") -> str:
+    page = static_text("login.html")
+    css = static_text("app.css")
+    page = page.replace('<link rel="stylesheet" href="app.css">', f"<style>\n{css}\n</style>", 1)
+    page = page.replace("{{ERROR}}", html.escape(error))
+    page = page.replace("{{ERROR_HIDDEN}}", "" if error else " hidden")
+    page = page.replace("{{USERNAME}}", html.escape(username, quote=True))
+    page = page.replace("{{NEXT}}", html.escape(safe_next(next_path), quote=True))
+    return page
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_form(request: Request, next: str = "/"):
+    if user_from_request(request):
+        return RedirectResponse(safe_next(next), status_code=303)
+    return HTMLResponse(login_page_html(next_path=next).encode("utf-8"), media_type="text/html" + UTF8, headers=NO_CACHE)
+
+
+@app.post("/login")
+def login_action(
+    request: Request,
+    username: str = Form(""),
+    password: str = Form(""),
+    next: str = Form("/"),
+):
+    try:
+        prepare_auth()
+        user = authenticate(db(), username, password)
+    except Exception:  # noqa: BLE001
+        log.warning("sign-in unavailable", exc_info=True)
+        page = login_page_html(
+            error="Sign-in is unavailable because the database cannot be reached.",
+            username=username,
+            next_path=next,
+        )
+        return HTMLResponse(page.encode("utf-8"), status_code=503, media_type="text/html" + UTF8)
+    if not user:
+        page = login_page_html(error="Wrong username or password.", username=username, next_path=next)
+        return HTMLResponse(page.encode("utf-8"), status_code=401, media_type="text/html" + UTF8)
+    token = create_session(db(), user["id"])
+    response = RedirectResponse(safe_next(next), status_code=303)
+    set_session_cookie(response, token, request)
+    return response
+
+
+@app.post("/logout")
+def logout(request: Request):
+    try:
+        delete_session(db(), request.cookies.get(SESSION_COOKIE, ""))
+    except Exception:  # noqa: BLE001
+        log.warning("could not drop the session", exc_info=True)
+    response = Response(status_code=204)
+    clear_session_cookie(response, request)
+    return response
 
 
 @app.get("/static/{name}")
@@ -262,8 +365,11 @@ FONTS = {"geist.woff2", "geist-mono.woff2", "instrument-serif.woff2", "mona-sans
 
 
 @app.get("/static/fonts/{name}")
-def font_file(name: str, _: str = Depends(require_login)):
-    """The page's typefaces, served from this computer (works without internet)."""
+def font_file(name: str):
+    """The page's typefaces, served from this computer (works without internet).
+
+    Public so the login page can use the same faces. The files are not guest data.
+    """
     if name not in FONTS:
         raise HTTPException(status_code=404)
     return Response((STATIC / "fonts" / name).read_bytes(), media_type="font/woff2",

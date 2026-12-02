@@ -7,6 +7,9 @@ from fastapi.testclient import TestClient
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DASHBOARD_PASSWORD", "secret")
+    monkeypatch.setenv("HC_SCHEDULER", "off")
+    # Never touch a real database from these tests: login is checked without one.
+    monkeypatch.setenv("DATABASE_URL", "postgresql://headcounter:x@127.0.0.1:1/none")
     monkeypatch.setenv("PHOTO_ROOT", str(tmp_path / "photos"))
     monkeypatch.setenv("EVENT_SLUG", "ev")
     monkeypatch.delenv("EVENTS_ROOT", raising=False)
@@ -27,21 +30,42 @@ def test_health_is_public(client):
     assert client.get("/healthz").json() == {"ok": True}
 
 
-def test_dashboard_and_photos_need_login(client):
-    assert client.get("/").status_code == 401
+def sign_in(client):
+    import headcounter.api as api
+
+    client.app.dependency_overrides[api.require_login] = lambda: "admin"
+    return client
+
+
+def test_dashboard_and_photos_need_a_session(client):
+    page = client.get("/", follow_redirects=False)
+    assert page.status_code == 303 and page.headers["location"].startswith("/login")
     assert client.get(PHOTO).status_code == 401
-    assert client.get("/", auth=("admin", "wrong")).status_code == 401
-    assert client.get("/", auth=("admin", "secret")).status_code == 200
+    # The old username-and-password popup is not accepted.
+    assert client.get("/api/live", auth=("admin", "secret")).status_code == 401
+    login = client.get("/login")
+    assert login.status_code == 200 and "Log in" in login.text and 'name="password"' in login.text
+
+
+def test_login_page_escapes_the_username():
+    from headcounter.api import login_page_html
+
+    page = login_page_html(error="Wrong username or password.", username='a"<b>', next_path="//evil.example")
+    assert 'value="a&quot;&lt;b&gt;"' in page
+    assert "Wrong username or password." in page
+    assert 'name="next" value="/"' in page
+    assert "//evil" not in page
 
 
 def test_page_is_utf8_with_style_and_script_inlined(client):
-    r = client.get("/", auth=("admin", "secret"))
+    r = sign_in(client).get("/")
     assert r.headers["content-type"] == "text/html; charset=utf-8"
     html = r.content.decode("utf-8")
     assert "Banquet Setup" in html and "â" not in html  # curly quotes and … survive (no cp1252 garbling)
     assert "banquet’s cameras" in html
     assert "<style>" in html and 'href="app.css"' not in html
     assert "renderEventView" in html and 'src="app.js"' not in html
+    assert "Log out" in html
     assert "headcounter-theme" in html and "data-theme" in html
     assert "data-count-mode" in html and "headcounter-count" in html and 'id: "total"' in html
     assert "Peak arrival" in html and 'id: "peak-chart"' in html and "every 15 minutes" in html.replace("every ${mins} minutes", "every 15 minutes")
@@ -53,24 +77,23 @@ def test_page_is_utf8_with_style_and_script_inlined(client):
     # nothing simulated, and the typefaces come from this computer
     assert "/static/fonts/geist.woff2" in html and "fonts.googleapis" not in html
     for name, kind in (("app.css", "text/css"), ("app.js", "text/javascript")):
-        f = client.get(f"/static/{name}", auth=("admin", "secret"))
+        f = client.get(f"/static/{name}")
         assert f.headers["content-type"] == kind + "; charset=utf-8" and f.headers["x-content-type-options"] == "nosniff"
-    font = client.get("/static/fonts/geist.woff2", auth=("admin", "secret"))
+    font = client.get("/static/fonts/geist.woff2")
     assert font.status_code == 200 and font.headers["content-type"] == "font/woff2"
-    assert client.get("/static/fonts/geist.woff2").status_code == 401
-    assert client.get("/static/fonts/..%2Fapp.js", auth=("admin", "secret")).status_code == 404
+    assert client.get("/static/fonts/..%2Fapp.js").status_code == 404
 
 
 def test_person_photo_served_with_login(client):
-    r = client.get(PHOTO, auth=("admin", "secret"))
+    r = sign_in(client).get(PHOTO)
     assert r.status_code == 200 and r.content.startswith(b"\xff\xd8")
 
 
 def test_photo_path_traversal_blocked(client):
-    auth = ("admin", "secret")
-    assert client.get("/api/people/GUEST_001/files/..%2F..%2F..%2Fsecret.jpg", auth=auth).status_code == 404
-    assert client.get("/api/people/..%2F..%2F/files/secret.jpg", auth=auth).status_code == 404
-    assert client.get("/api/people/GUEST_001/files/x.jpg?event=..%2F..", auth=auth).status_code == 404
+    sign_in(client)
+    assert client.get("/api/people/GUEST_001/files/..%2F..%2F..%2Fsecret.jpg").status_code == 404
+    assert client.get("/api/people/..%2F..%2F/files/secret.jpg").status_code == 404
+    assert client.get("/api/people/GUEST_001/files/x.jpg?event=..%2F..").status_code == 404
 
 
 def test_env_file_loader(tmp_path, monkeypatch):

@@ -48,7 +48,7 @@ if [[ ! -f "$APP/.env" ]]; then
       "$APP/.env.example" > "$APP/.env"
   echo "CAMERAS_FILE=$APP/config/cameras.yaml" >> "$APP/.env"
   chmod 600 "$APP/.env"; chown headcounter:headcounter "$APP/.env"
-  echo "    Dashboard login: admin / $DPW   (saved in $APP/.env)"
+  echo "    Dashboard login: admin / $DPW   (first start stores it; sign in at http://<this-computer>:8000/login)"
 fi
 # Start with no cameras: add them on the dashboard's Cameras page.
 if [[ ! -f "$APP/config/cameras.yaml" ]]; then
@@ -106,5 +106,6 @@ Setup done.
  3. Set EVENT_SLUG / EVENT_NAME in $APP/.env for each event.
  Forgot the password: sudo -u headcounter $APP/.venv/bin/python -m headcounter.admin reset-password --env $APP/.env
                       then: sudo systemctl restart headcounter-processor headcounter-dashboard
+                      (sign in on the login page; the command updates the stored password)
  Logs:                journalctl -u headcounter-processor -f
 MSG

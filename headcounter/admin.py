@@ -2,10 +2,11 @@
 
     python -m headcounter.admin reset-password [--password NEW] [--env .env] [--restart]
 
-Sets DASHBOARD_PASSWORD in the .env file and prints the new password. The
-processor and the dashboard both derive their private link token from this
-password, so both must be restarted afterwards (--restart does it on Ubuntu;
-on Windows `hc reset-password` restarts them).
+Sets DASHBOARD_PASSWORD in the .env file, and the same password on the admin
+account in the database when DATABASE_URL is in that file. Sign-in uses the
+database. The processor and the dashboard both derive their private link
+token from the .env password, so both must be restarted afterwards
+(--restart does it on Ubuntu; on Windows `hc reset-password` restarts them).
 """
 
 from __future__ import annotations
@@ -68,6 +69,43 @@ def set_env_value(path: Path, key: str, value: str) -> None:
         raise
 
 
+def env_value(path: Path, key: str) -> str:
+    if not path.exists():
+        return ""
+    prefix = f"{key}="
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        stripped = line.strip()
+        if stripped.startswith(prefix):
+            value = stripped.split("=", 1)[1].strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            return value
+    return ""
+
+
+def update_stored_password(env_path: Path, username: str, password: str) -> str:
+    """Write the login hash when this env file names a database.
+
+    Returns 'updated', 'no-url', or 'unreachable'.
+    """
+    url = env_value(env_path, "DATABASE_URL")
+    if not url:
+        return "no-url"
+    try:
+        import psycopg
+
+        from .auth import set_password
+        from .db import SCHEMA_FILE, Database
+
+        with psycopg.connect(url, autocommit=True, connect_timeout=3) as conn:
+            conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
+        set_password(Database(url, retries=1), username, password)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Could not update the login in the database ({exc}).", file=sys.stderr)
+        return "unreachable"
+    return "updated"
+
+
 def restart_services() -> bool:
     if not shutil.which("systemctl"):
         return False
@@ -101,6 +139,16 @@ def main(argv: list[str] | None = None) -> int:
         print("Dashboard password changed.")
         print(f"  User name: {user}")
         print(f"  Password:  {password}")
+        stored = update_stored_password(env, user, password)
+        if stored == "updated":
+            print("Login password updated in the database. Sign in on the login page.")
+            print("Restart both services so the camera processor's private link uses the new password.")
+        elif stored == "no-url":
+            print("No DATABASE_URL in this file, so the database login was not changed.")
+            print("If no account exists yet, the dashboard creates this admin the first time it starts.")
+        else:
+            print("The .env file was updated, but the database login was not.")
+            return 1
         if args.restart:
             if restart_services():
                 print("Services restarted. Log in again at http://<this computer>:8000")

@@ -453,3 +453,27 @@ CREATE INDEX IF NOT EXISTS events_banquet_idx ON events (banquet_id);
 -- (event_registry.camera_conflicts), not by an index.
 DROP INDEX IF EXISTS events_one_running;
 CREATE INDEX IF NOT EXISTS events_running_idx ON events (status) WHERE status = 'running';
+
+-- ---------------------------------------------------------------------------
+-- Dashboard logins. Passwords are bcrypt hashes, never the password itself.
+-- A session row stores the hash of the cookie value, so a database copy
+-- does not hand out a usable cookie. Safe to run again.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS users (
+    id            SERIAL PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL DEFAULT 'user',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+DO $$ BEGIN
+  ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'user'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id          TEXT PRIMARY KEY,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions (expires_at);

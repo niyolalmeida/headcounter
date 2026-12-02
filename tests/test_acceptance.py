@@ -79,7 +79,9 @@ def web(monkeypatch, tmp_path, database):
     from fastapi.testclient import TestClient
 
     c = TestClient(api.app)
-    c.auth = ("admin", "secret")
+    from conftest import login_dashboard
+
+    login_dashboard(c)
     c.events_root = tmp_path / "events"
     return c
 
@@ -165,7 +167,9 @@ def test_a05_events_survive_a_restart_and_can_be_reopened(web, monkeypatch):
     from fastapi.testclient import TestClient
 
     c2 = TestClient(api.app)
-    c2.auth = ("admin", "secret")
+    from conftest import login_dashboard
+
+    login_dashboard(c2)
     assert ev["slug"] in [e["slug"] for e in c2.get("/api/event-registry").json()["events"]]
     assert c2.get(f"/api/event-registry/{ev['slug']}").json()["host"] == ev["host"]
     assert c2.get("/api/event-registry/no-such-event-0000").status_code == 404
