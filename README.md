@@ -228,7 +228,15 @@ missed detections (very crowded halls, unusual camera angles, low light).
 2. The decision uses the average of up to 12 samples, never one frame.
 3. That average is compared with every known guest:
    * similarity ≥ `REID_MATCH_THRESHOLD`: the same guest (same ID, same folder);
-   * below `REID_NEW_THRESHOLD`: a new guest (next number);
+   * below `REID_NEW_THRESHOLD`: a new guest (next number), **but only for
+     someone who has just walked in across an ENTRY camera's line**. On the
+     ENTRY camera nothing is decided until the person crosses the line
+     inwards, and guests who are already inside (when an EXIT camera counts
+     people out) are left out of that comparison: the person walking in
+     can't be one of them. On HALL, BUFFET and EXIT cameras someone who
+     matches nobody is **unmatched**: not counted, no new guest, sent to the
+     review queue. (An event with no ENTRY camera keeps the old rule: any
+     camera may confirm a new guest.)
    * in between, or two guests almost equally close: **uncertain**. Not
      counted, not given a folder, and put in the **review queue** on the
      People page with its photo and the closest guest.
@@ -249,7 +257,8 @@ missed detections (very crowded halls, unusual camera angles, low light).
    e.g. 0.716 for 0.78 / 0.62) if it is clearly closer than every other
    guest, in transit or not (`appearance+transition`). Camera roles give
    the layout: after an EXIT camera, the next camera a guest can appear on
-   is an ENTRY camera. The same look after a long gap, a lookalike further
+   is an ENTRY camera. Someone walking in through the ENTRY door is never
+   matched this way (nor by rule 5). The same look after a long gap, a lookalike further
    below, or two guests in transit who both fit still go to review.
 8. **Many views per guest**: each guest keeps up to 8 distinct appearance
    views from every camera (48 in total), so a guest first seen for a long

@@ -105,14 +105,16 @@ def test_one_person_walking_through_is_one_guest_one_entry_one_folder(tmp_path):
 
 def test_person_standing_in_view_for_30_seconds_is_one_guest(tmp_path):
     p, store, storage = make(tmp_path)
+    t = walk_in(p, 0.0, shade=180)
+    p.maybe_checkpoint(t + 30, force=True)
     box = (300, 200, 450, 600)
     for i in range(150):
-        p.process("hall", frame_with([(box, 180)]), [Detection(5, box, 0.9)], now=i * 0.2)
-    finish(p, 30.0)
+        p.process("hall", frame_with([(box, 180)]), [Detection(5, box, 0.9)], now=100 + i * 0.2)
+    finish(p, 130.0)
     assert p.snapshot()["unique_guests"] == 1
     assert [d.name for d in storage.people_dir.iterdir()] == ["GUEST_001"]
-    assert p.snapshot()["total_in"] == 0  # appearing on a camera is not an entry
-    assert p.snapshot()["inside"] == 1   # but seen on an inside camera = inside
+    assert p.snapshot()["total_in"] == 1  # standing in the hall is not another entry
+    assert p.snapshot()["inside"] == 1
 
 
 def test_same_person_on_another_camera_and_returning_keeps_the_id(tmp_path):
@@ -210,11 +212,15 @@ def test_restart_keeps_ids_counts_and_folders(tmp_path):
 
 def test_two_cameras_see_the_same_new_person_at_once(tmp_path):
     p, store, storage = make(tmp_path)
-    a, b = (500, 100, 650, 400), (300, 200, 450, 600)
-    for i in range(12):
-        t = i * 0.2
+    b = (300, 200, 450, 600)
+    t = 0.0
+    for top in range(0, 420, 30):  # walks in at the entrance while the hall camera also sees them
+        a = (500, top, 650, top + 300)
         p.process("entrance", frame_with([(a, 200)]), [Detection(1, a, 0.9)], now=t)
         p.process("hall", frame_with([(b, 200)]), [Detection(3, b, 0.9)], now=t)
+        t += 0.2
+    for i in range(10):
+        p.process("hall", frame_with([(b, 200)]), [Detection(3, b, 0.9)], now=t + i * 0.2)
     finish(p, 10)
     assert p.snapshot()["unique_guests"] == 1
     assert [d.name for d in storage.people_dir.iterdir()] == ["GUEST_001"]
@@ -222,10 +228,11 @@ def test_two_cameras_see_the_same_new_person_at_once(tmp_path):
 
 def test_duplicate_box_on_one_person_is_one_detection(tmp_path):
     p, store, storage = make(tmp_path)
+    t = walk_in(p, 0.0)
     box, dup = (500, 100, 650, 400), (505, 102, 652, 405)
     for i in range(12):
-        p.process("hall", frame_with([(box, 200)]), [Detection(1, box, 0.9), Detection(2, dup, 0.6)], now=i * 0.2)
-    finish(p, 10)
+        p.process("hall", frame_with([(box, 200)]), [Detection(1, box, 0.9), Detection(2, dup, 0.6)], now=t + 5 + i * 0.2)
+    finish(p, t + 10)
     assert p.snapshot()["unique_guests"] == 1
     assert p.camera_stats("hall")["total_detections"] == 12
 

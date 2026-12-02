@@ -20,8 +20,14 @@ How a camera track becomes a person:
    moment in the same camera can't be the same person, so they're excluded.
    - similarity >= REID_MATCH_THRESHOLD and clearly better than the next
      guest: same person (re-entry, another camera, walking past again).
-   - similarity < REID_NEW_THRESHOLD: clearly nobody known, so a new guest
-     is confirmed and gets the next number.
+   - similarity < REID_NEW_THRESHOLD: clearly nobody known. Only an ENTRY
+     crossing makes a new guest: on an ENTRY camera with a counting line the
+     track is decided when it has crossed the line inwards, and then a new
+     guest is confirmed and gets the next number. Guests already inside
+     can't be the person walking in, so they are left out of that
+     comparison. On a HALL/BUFFET/EXIT camera nobody known means UNMATCHED:
+     not counted, sent to review, never a new guest. (An event with no ENTRY
+     camera at all keeps the old rule: any camera may confirm a new guest.)
    - anything in between, or two guests equally close: UNCERTAIN. The track
      is NOT counted. It keeps collecting evidence while visible; if still
      uncertain when it leaves, it goes to the review queue (People page),
@@ -190,6 +196,9 @@ class TrackIdentity:
     # tentative (collecting evidence) -> resolved (has a person) | uncertain
     state: str = "tentative"
     candidate: str | None = None       # closest guest while uncertain
+    entering: bool = False             # crossed an ENTRY line inwards (see mark_entering)
+    entering_from: int | None = None   # ...or continues the track (number) that did
+    mismatches: int = 0                # clean samples in a row that don't look like its guest
     similarity: float | None = None
     second_similarity: float | None = None
     method: str | None = None          # appearance | continuity
@@ -258,6 +267,14 @@ class IdentityResolver:
         self.transit_floor = match_threshold - max(
             transition_band, transit_fraction * (match_threshold - new_threshold))
         self._roles: dict[str, str] = {}  # camera -> entry | exit | monitoring
+        self._gates: set[str] = set()     # ENTRY cameras with a counting line
+        self._exit_gates: set[str] = set()  # EXIT cameras with a counting line
+        # Who is inside the venue now, and when they last walked in
+        # (Processor wires these to its PersonBook). A guest inside can't be
+        # the person walking in through an ENTRY door.
+        self.is_inside = lambda pid: False
+        self.entered_at = lambda pid: None
+        self.entry_repeat_seconds = 20.0  # same walk seen by two ENTRY cameras
         self._person_last: dict[str, tuple[str, float]] = {}  # person -> (camera, last seen)
         self.gallery = Gallery()
         self._tracks: dict[tuple[str, int], TrackIdentity] = {}
@@ -288,12 +305,46 @@ class IdentityResolver:
             person_id = self._alias[person_id]
         return person_id
 
-    def set_camera_role(self, camera_id: str, role: str | None) -> None:
-        """Tell the resolver what each camera is for (venue layout)."""
+    def set_camera_role(self, camera_id: str, role: str | None, counts: bool = False) -> None:
+        """Tell the resolver what each camera is for (venue layout). `counts`:
+        the camera has a counting line, so on an ENTRY camera a track is
+        decided (and may become a new guest) only after crossing it inwards."""
         if role is None:
             self._roles.pop(camera_id, None)
         else:
             self._roles[camera_id] = role
+        self._gates.discard(camera_id)
+        self._exit_gates.discard(camera_id)
+        if role == "entry" and counts:
+            self._gates.add(camera_id)
+        elif role == "exit" and counts:
+            self._exit_gates.add(camera_id)
+
+    def forget_camera(self, camera_id: str) -> list[TrackIdentity]:
+        """Camera removed or its worker restarted: its track numbers may start
+        again from 1, so its old tracks must not hand their guest to a new
+        one. Returns those tracks (ended now)."""
+        with self._lock:
+            self.set_camera_role(camera_id, None)
+            return [self._tracks.pop(k) for k in [k for k in self._tracks if k[0] == camera_id]]
+
+    def mark_entering(self, camera_id: str, track_id: int) -> None:
+        """This track crossed the ENTRY line inwards (confirmed crossing)."""
+        with self._lock:
+            tr = self._tracks.get((camera_id, track_id))
+            if tr is not None:
+                tr.entering = True
+
+    def may_create(self, tr: TrackIdentity) -> bool:
+        """Can this track confirm a NEW guest? Only an ENTRY crossing can.
+        Cameras without a role (tests, old replays) and events without any
+        ENTRY camera keep the old rule (any camera)."""
+        role = self._roles.get(tr.camera_id)
+        if role is None or "entry" not in self._roles.values():
+            return True
+        if role != "entry":
+            return False
+        return tr.camera_id not in self._gates or tr.entering
 
     @property
     def unique_count(self) -> int:
@@ -369,12 +420,23 @@ class IdentityResolver:
                 else:
                     self._person_last[tr.person_id] = (camera_id, now)
                     if appearance is not None and tr.person_id in self._persons:
-                        self._remember(tr.person_id, normalize(appearance), tr.camera_id)
+                        self._learn(tr, normalize(appearance))
                     return tr.person_id
 
             if not self._ready(tr):
                 return None
             self._decide(tr, now)
+            return tr.person_id
+
+    def decide_now(self, camera_id: str, track_id: int, now: float) -> str | None:
+        """Decide this track now if it has enough evidence (called right after
+        it crossed the ENTRY line, so the crossing isn't left waiting)."""
+        with self._lock:
+            tr = self._tracks.get((camera_id, track_id))
+            if tr is None:
+                return None
+            if tr.state != "resolved" and self._ready(tr):
+                self._decide(tr, now)
             return tr.person_id
 
     def track(self, camera_id: str, track_id: int) -> TrackIdentity | None:
@@ -396,11 +458,76 @@ class IdentityResolver:
 
     # -- internals ---------------------------------------------------------------
     def _ready(self, tr: TrackIdentity) -> bool:
+        if tr.camera_id in self._gates and not tr.entering:
+            # ENTRY camera: decide only once this person has walked in. People
+            # standing at the door, or walking out through it, are not decided.
+            # A track that continues one which walked in (the tracker gave the
+            # person a new number just after the line) has walked in too.
+            src = self._entering_predecessor(tr)
+            if src is None:
+                # Only "the same person a moment later in the same spot" (a
+                # new track number for a guest already decided) is checked.
+                return self._continuity_candidate(tr, self._busy_persons(tr)) is not None and self._has_evidence(tr)
+            tr.entering, tr.entering_from = True, src.track_id
+        return self._has_evidence(tr)
+
+    def _has_evidence(self, tr: TrackIdentity) -> bool:
         return (
             tr.frames >= self.min_track_frames
             and tr.last_seen - tr.first_seen >= self.min_track_seconds
             and len(tr.samples) >= self.min_samples
         )
+
+    def _entering_predecessor(self, tr: TrackIdentity) -> TrackIdentity | None:
+        """An undecided track on this camera that crossed the ENTRY line and
+        ended a moment ago right where `tr` began."""
+        if tr.first_box is None:
+            return None
+        for t in self._tracks.values():
+            if t is tr or t.camera_id != tr.camera_id or not t.entering or t.state == "resolved":
+                continue
+            if t.last_box is None or (tr.visible is not None and t.track_id in tr.visible):
+                continue
+            if not (0 <= tr.first_seen - t.last_seen <= self.continuity_seconds):
+                continue
+            (ax, ay), (bx, by) = _center(t.last_box), _center(tr.first_box)
+            if ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5 < self.continuity_distance:
+                return t
+        return None
+
+    def _inside_now(self, tr: TrackIdentity) -> set[str]:
+        """Guests who are inside the venue: they can't be the person walking
+        in through this ENTRY door. A guest who walked in a few seconds ago
+        stays possible (the same walk seen by a second ENTRY camera). Only
+        when the venue has an EXIT camera that counts: without one nobody
+        is ever seen leaving, so everyone stays "inside"."""
+        if not tr.entering or not self._exit_gates:
+            return set()
+        out = set()
+        for pid in self._persons:
+            if not self.is_inside(pid):
+                continue
+            at = self.entered_at(pid)
+            if at is not None and 0 <= tr.last_seen - at < self.entry_repeat_seconds:
+                continue
+            out.add(pid)
+        return out
+
+    def _learn(self, tr: TrackIdentity, vec: np.ndarray) -> None:
+        """A new view of an already confirmed track. Stored only if it still
+        looks like the guest: if the tracker swapped two people's track
+        numbers, the other person's look must not be added to this guest
+        (it would make strangers match this guest later)."""
+        own = self.gallery.best_for(vec, tr.person_id)
+        if own != -1.0 and own < self.new_threshold:
+            tr.mismatches += 1
+            if tr.mismatches == 3:
+                log.warning("%s track %s (%s): the last views don't look like %s (similarity %.3f); "
+                            "not added to their appearance (possible track swap)",
+                            tr.camera_id, tr.track_id, tr.person_id, tr.person_id, own)
+            return
+        tr.mismatches = 0
+        self._remember(tr.person_id, vec, tr.camera_id)
 
     def _busy_persons(self, tr: TrackIdentity) -> set[str]:
         """IDs of other people visible in the same camera at the same moment."""
@@ -487,21 +614,26 @@ class IdentityResolver:
     def _decide(self, tr: TrackIdentity, now: float) -> None:
         emb = tr.embedding()
         assert emb is not None
-        busy = self._busy_persons(tr)
+        busy = self._busy_persons(tr) | self._inside_now(tr)
         ranked = self.gallery.ranked(emb, busy)
         best, sim = ranked[0] if ranked else (None, -1.0)
         second = ranked[1][1] if len(ranked) > 1 else None
         tr.candidate, tr.similarity, tr.second_similarity = best, (sim if best else None), second
 
         tr.cand_info = self._candidate_info(tr, best, now, busy)
-        cont = self._continuity_candidate(tr, busy)
+        # Someone who just walked in through the door is not "the same person a
+        # moment later" or "walking over from another camera": those shortcuts
+        # are for people already inside.
+        cont = None if tr.entering else self._continuity_candidate(tr, busy)
         if cont is not None and self.gallery.best_for(emb, cont) >= self.new_threshold:
             # Same camera, same spot, a moment later, and not clearly a different person.
             self._resolve(tr, cont, "matched", "continuity", self.gallery.best_for(emb, cont))
             return
+        if tr.camera_id in self._gates and not tr.entering:
+            return  # ENTRY camera, not walked in: nothing else is decided
 
         clear_winner = second is None or second < sim - self.ambiguity_margin
-        if best is not None and sim < self.match_threshold:
+        if best is not None and sim < self.match_threshold and not tr.entering:
             # Not sure from appearance alone: look first at the guests who
             # just walked out of another camera's view (venue layout).
             pick = self._transit_match(tr, ranked, now, busy)
@@ -514,10 +646,25 @@ class IdentityResolver:
                 clear_winner = True
         if best is not None and sim >= self.match_threshold and clear_winner:
             self._resolve(tr, best, "matched", "appearance", sim)
-        elif best is None or sim < self.new_threshold:
+        elif (best is None or sim < self.new_threshold) and self.may_create(tr):
             pid = self.store.create_person(tr.camera_id, tr.first_seen)
             self._persons.add(pid)
             self._resolve(tr, pid, "new", "appearance", sim if best else None)
+        elif best is None or sim < self.new_threshold:
+            # Nobody known, and this camera can't make new guests (only an
+            # ENTRY crossing can): unmatched. Not counted; keeps collecting
+            # evidence while visible, then goes to review.
+            if tr.state != "uncertain":
+                log.info("%s track %s unmatched: no known guest is close (closest %s %s); only an ENTRY "
+                         "crossing creates a guest", tr.camera_id, tr.track_id, best,
+                         None if best is None else round(sim, 3))
+                tr.state = "uncertain"
+                tr.decision = {
+                    "result": "unmatched", "person_id": None, "candidate": best, "method": "appearance",
+                    "similarity": None if best is None else round(sim, 3),
+                    "second_similarity": None if second is None else round(second, 3),
+                    **tr.cand_info, "thresholds": self.thresholds(),
+                }
         elif tr.state != "uncertain":
             log.info("%s track %s uncertain: closest %s %.3f, next %s, others in frame %s", tr.camera_id, tr.track_id, best, sim,
                      None if second is None else round(second, 3),
@@ -583,6 +730,11 @@ class IdentityResolver:
         }
         for s in tr.samples:
             self._remember(pid, s, tr.camera_id)
+        if tr.entering_from is not None:
+            # The track that walked in and then got a new number is this person too.
+            prev = self._tracks.get((tr.camera_id, tr.entering_from))
+            if prev is not None and prev.state != "resolved":
+                prev.person_id, prev.state, prev.method = pid, "resolved", "continuity"
 
     def _remember(self, pid: str, vec: np.ndarray, camera_id: str) -> None:
         if self.gallery.add(pid, vec, camera_id):
@@ -594,14 +746,16 @@ class MemoryStore:
 
     def __init__(self):
         self.seq = 0
+        self._lock = threading.Lock()
         self.embeddings: list[tuple[str, str, np.ndarray]] = []
         self.merges: list[tuple[str, str]] = []
         self.persons: dict[str, dict] = {}
 
     def create_person(self, camera_id: str, seen_at: float) -> str:
-        self.seq += 1
-        pid = format_person_id(self.seq)
-        self.persons[pid] = {"camera": camera_id, "first_seen": seen_at}
+        with self._lock:  # two cameras at once still get two numbers
+            self.seq += 1
+            pid = format_person_id(self.seq)
+            self.persons[pid] = {"camera": camera_id, "first_seen": seen_at}
         return pid
 
     def add_embedding(self, person_id, kind, vector, camera_id) -> None:
