@@ -1424,7 +1424,7 @@ function drawOverlay(t, boxes) {
     const x = ox + x1 * dw, y = oy + y1 * dh, w = (x2 - x1) * dw, hh = (y2 - y1) * dh;
     const color = trackColor(p.track_id);
     ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, hh);
-    const lines = [p.person_id ? `${code(p.person_id)} · ${p.match === "new" ? "new guest" : "recognised"}` : p.match === "uncertain" ? "Uncertain · not counted" : "Confirming…", `track ${p.track_id} · ${pct(p.confidence)}`];
+    const lines = [p.person_id ? `${code(p.person_id)} · ${p.match === "new" ? "new guest" : "recognised"}` : p.match === "uncertain" ? "Uncertain · not counted" : p.match === "unmatched" ? "Unmatched · not counted" : "Confirming…", `track ${p.track_id} · ${pct(p.confidence)}`];
     const lh = 15, pad = 4, tw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + pad * 2, th = lines.length * lh + pad;
     const ty = y - th >= oy ? y - th : y;
     ctx.fillStyle = "rgba(18,17,15,.78)"; ctx.fillRect(x, ty, tw, th);

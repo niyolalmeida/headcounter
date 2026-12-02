@@ -409,13 +409,25 @@ def test_c18_exit_camera_counts_out_and_ignores_in(tmp_path):
 
 def test_c19_monitoring_camera_never_counts_entries_or_exits(tmp_path):
     p, store = processor(tmp_path)
-    t = walk(p, "hall", 0.0)
-    t = walk(p, "hall", t + 1, tid=2, down=False)
+    t = walk(p, "entry", 0.0)                 # a guest walks in
+    t = walk(p, "hall", t + 5, tid=7)          # and walks across the hall, both ways
+    t = walk(p, "hall", t + 1, tid=8, down=False)
     done(p, t)
     snap = p.snapshot()
-    assert (snap["total_in"], snap["total_out"]) == (0, 0)
-    assert snap["unique_guests"] == 1 and snap["inside"] == 1  # seen inside, so inside
-    assert not store.crossings
+    assert (snap["total_in"], snap["total_out"]) == (1, 0)
+    assert snap["unique_guests"] == 1 and snap["inside"] == 1
+    assert [(c["camera"], c["direction"]) for c in store.crossings] == [("entry", "in")]
+
+
+def test_c19b_someone_only_seen_on_a_monitoring_camera_is_not_a_guest(tmp_path):
+    """Only an ENTRY crossing creates a guest: a person seen only in the
+    hall (staff, or a guest whose entry was missed) goes to review."""
+    p, store = processor(tmp_path)
+    t = walk(p, "hall", 0.0)
+    done(p, t)
+    snap = p.snapshot()
+    assert snap["unique_guests"] == 0 and snap["inside"] == 0 and snap["pending_review"] == 1
+    assert not store.crossings and not store.persons
 
 
 def test_c20_appearing_already_inside_is_not_an_entry(tmp_path):
@@ -541,6 +553,7 @@ def test_d31_uncertain_look_alike_is_unresolved_and_never_counted(tmp_path):
     look = Look({120: mix(base, unit(7), 0.70)})  # a different guest dressed very similarly
     p, store = processor(tmp_path, look=look)
     t = walk(p, "entry", 0.0, shade=200)
+    t = walk(p, "exit", t + 60, tid=2, shade=200, down=False)  # GUEST_001 leaves, so could come back in
     done(p, t)
     t = walk(p, "entry", t + 100, tid=5, shade=120)
     done(p, t)
@@ -548,7 +561,7 @@ def test_d31_uncertain_look_alike_is_unresolved_and_never_counted(tmp_path):
     assert (snap["unique_guests"], snap["total_in"]) == (1, 1)
     assert snap["pending_review"] == 1 and snap["unresolved_crossings"] == 1
     assert snap["unresolved_observations"] == 2
-    assert [c["status"] for c in store.crossings] == ["confirmed", "unresolved"]
+    assert [c["status"] for c in store.crossings] == ["confirmed", "confirmed", "unresolved"]
 
 
 @db_only

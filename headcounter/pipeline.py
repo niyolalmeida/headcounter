@@ -248,6 +248,12 @@ class Processor:
             self.photo_capture.load(store.photo_rows())
         self.book = PersonBook(settings.crossing_debounce_seconds)
         self.book.restore(store.load_person_states())
+        # Someone walking in through an ENTRY door can't be a guest who is
+        # already inside: the resolver leaves those guests out (see identity.py).
+        self.resolver.is_inside = lambda pid: getattr(self.book.people.get(pid), "status", None) == "inside"
+        self.resolver.entered_at = lambda pid: (
+            self.book.people[pid].last_crossing.get("in") if pid in self.book.people else None)
+        self.resolver.entry_repeat_seconds = settings.crossing_debounce_seconds
         if self.resolver.unique_count:
             log.info("restored %d confirmed guests (inside %d, entries %d, exits %d)",
                      self.resolver.unique_count, self.book.inside, self.book.entries, self.book.exits)
@@ -273,8 +279,9 @@ class Processor:
         return LineCounter(tuple(c.line[0]), tuple(c.line[1]), c.in_side, confirm_frames=self.s.crossing_confirm_frames)
 
     def add_camera(self, c: CameraConfig) -> None:
-        self.cams[c.id] = _CamState(c, self._make_counter(c))
-        self.resolver.set_camera_role(c.id, c.role)
+        st = self.cams[c.id] = _CamState(c, self._make_counter(c))
+        self.resolver.set_camera_role(c.id, c.role, counts=st.counter is not None)
+        self._warn_without_entry()
         self.camera_names[c.id] = c.name or c.id
         self.store.upsert_camera(c.id, c.name, c.role, c.source)
 
@@ -286,14 +293,26 @@ class Processor:
         old = st.cam
         st.cam = c
         self.camera_names[c.id] = c.name or c.id
-        self.resolver.set_camera_role(c.id, c.role)
         if old.source != c.source:
             self.colour.forget(c.id)  # another camera now: measure its colours again
         if (old.role, old.line, old.in_side) != (c.role, c.line, c.in_side):
             st.counter = self._make_counter(c)  # entries already counted are kept per person
+        self.resolver.set_camera_role(c.id, c.role, counts=st.counter is not None)
+        self._warn_without_entry()
+
+    def _warn_without_entry(self) -> None:
+        cams = [st.cam for st in self.cams.values()]
+        if cams and not any(c.role == "entry" for c in cams):
+            log.warning("no ENTRY camera in this event: any camera may confirm a new guest, so the same person "
+                        "on two cameras can become two guests. Set the door camera's role to ENTRY.")
+        for c in cams:
+            if c.role == "entry" and not c.line:
+                log.warning("ENTRY camera %s has no counting line: its tracks become guests without walking in. "
+                            "Draw the line on Camera Setup.", c.id)
 
     def remove_camera(self, camera_id: str) -> None:
         self.cams.pop(camera_id, None)
+        self._finish_tracks(self.resolver.forget_camera(camera_id), self.clock())
         self.colour.forget(camera_id)
         self.hub.remove_camera(camera_id)
 
@@ -415,8 +434,18 @@ class Processor:
                         self._person_crossing(camera_id, d.track_id, pid, direction, now, td, d.confidence)
                     else:
                         td.pending_crossings.append((direction, now, d.confidence))
-                        self.events.emit("line_crossed", camera_id, track_id=d.track_id, confidence=d.confidence,
-                                         detail=f"{'IN' if direction == 'in' else 'OUT'} by track #{d.track_id}, waiting for the person to be confirmed", at=now)
+                        if direction == "in":
+                            # Walked in through the ENTRY door: now (and only
+                            # now) this track may become a new guest.
+                            self.resolver.mark_entering(camera_id, d.track_id)
+                            pid = self.resolver.decide_now(camera_id, d.track_id, now)
+                            dec = self.resolver.pop_decision(camera_id, d.track_id)
+                            if dec:
+                                self._on_decision(st, camera_id, d, info, td, dec, now)
+                                pid = self.resolver.track(camera_id, d.track_id).person_id
+                        if not pid:
+                            self.events.emit("line_crossed", camera_id, track_id=d.track_id, confidence=d.confidence,
+                                             detail=f"{'IN' if direction == 'in' else 'OUT'} by track #{d.track_id}, waiting for the person to be confirmed", at=now)
 
             zone = zone_for(foot, st.cam.zones) if st.cam.zones else None
             if zone != info.zone:
@@ -432,7 +461,7 @@ class Processor:
             people.append({
                 "track_id": d.track_id,
                 "person_id": pid,
-                "match": info.match if pid or info.match == "uncertain" else None,
+                "match": info.match if pid or info.match in ("uncertain", "unmatched") else None,
                 "similarity": info.similarity,
                 "confidence": round(float(d.confidence), 3),
                 "box": [round(v, 4) for v in nbox],
@@ -529,7 +558,20 @@ class Processor:
                              detail=f"track #{d.track_id} might be {dec.get('candidate')} (similarity {dec.get('similarity')}); "
                                     "not counted, collecting more evidence", extra=dec, at=now)
             return
+        if result == "unmatched":
+            st.uncertain += 1
+            self.events.emit("match_uncertain", camera_id, track_id=d.track_id, confidence=dec.get("similarity"),
+                             detail=f"track #{d.track_id} unmatched: no known guest is close"
+                                    + (f" (closest {dec.get('candidate')} {dec.get('similarity')})" if dec.get("candidate") else "")
+                                    + "; not counted, no new guest (only an ENTRY crossing creates one)", extra=dec, at=now)
+            return
         pid = dec["person_id"]
+        if tr.entering_from is not None:
+            # This track continues the one that walked in: its entry is this person's.
+            prev = self.track_data.get((camera_id, tr.entering_from))
+            if prev is not None and prev.pending_crossings:
+                td.pending_crossings = prev.pending_crossings + td.pending_crossings
+                prev.pending_crossings = []
         td.db_ref = self.store.save_track(camera_id, self.session, d.track_id, pid, result, dec.get("similarity"),
                                           tr.first_seen, now, tr.frames)
         self.store.add_identity_match(td.db_ref, camera_id, d.track_id, result, dec.get("method"),
@@ -569,7 +611,10 @@ class Processor:
     def _end_tracks(self, now: float) -> None:
         """Tracks the resolver has forgotten: finish their records. Uncertain
         ones go to the review queue; their crossings stay unresolved."""
-        for tr in self.resolver.end_stale_tracks(now):
+        self._finish_tracks(self.resolver.end_stale_tracks(now), now)
+
+    def _finish_tracks(self, tracks, now: float) -> None:
+        for tr in tracks:
             td = self.track_data.pop((tr.camera_id, tr.track_id), None) or _TrackData()
             if tr.state == "resolved" and tr.person_id:
                 if td.db_ref:
@@ -595,8 +640,10 @@ class Processor:
                     write_jpeg_atomic(path, td.best_img)
                     self.store.set_review_photo(mid, str(path))
                 self._pending_reviews += 1
+                maybe = (f"might be {tr.candidate}" if tr.similarity is not None and tr.similarity >= self.resolver.new_threshold
+                         else "unmatched (no known guest close)")
                 self.events.emit("review_queued", tr.camera_id, track_id=tr.track_id, confidence=tr.similarity,
-                                 detail=f"track #{tr.track_id} might be {tr.candidate}; not counted until reviewed on the People page",
+                                 detail=f"track #{tr.track_id} {maybe}; not counted until reviewed on the People page",
                                  at=now)
             elif tr.frames >= self.resolver.min_track_frames or td.pending_crossings:
                 ref = self.store.save_track(tr.camera_id, self.session, tr.track_id, None, "unconfirmed", None,

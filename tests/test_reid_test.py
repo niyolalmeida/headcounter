@@ -105,7 +105,10 @@ def test_a_different_person_on_the_hall_camera_fails_at_that_step(tmp_path):
     assert not r["passed"]
     by_cam = {s["camera_id"]: s for s in r["steps"]}
     assert by_cam["entry"]["ok"] and not by_cam["hall"]["ok"]
-    assert not next(c for c in r["overall"] if c["check"].startswith("exactly one guest"))["ok"]
+    # Only an ENTRY crossing creates a guest: the stranger in the hall is not
+    # a second guest, it is an unmatched observation sent to review.
+    assert next(c for c in r["overall"] if c["check"].startswith("exactly one guest"))["ok"]
+    assert not next(c for c in r["overall"] if c["check"].startswith("nothing sent to review"))["ok"]
 
 
 def test_walking_order_is_entry_monitoring_exit_or_as_given():
