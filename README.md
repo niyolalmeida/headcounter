@@ -67,21 +67,58 @@ weddings and events.
 
 ### Events
 
-Each wedding or function is an **event**, created on the website's home page
-(**All events** → **Create new event** → Event Name, Event Host →
-**Create event**). It gets a permanent **Event ID** such as
-`sharma-wedding-3f9a`, a database row, and its own folder
-`data/events/<Event ID>/People/`. A double click or a retried request never
-creates two events (each form sends a request id; the database has a unique
-index on it).
+Each wedding or function is an **event**. On the **Events** page, **Create
+Event** opens two short steps:
 
-* Events are listed on the home page and can be reopened any time. Each has
-  its own cameras, guests, counts and People folders.
-* **Start event** makes it the running event; the camera processor follows
-  it within 2 seconds, with no restart. Only one event runs at a time
-  (enforced by a unique index in PostgreSQL): starting another one stops the
-  first. **Stop event** disconnects its cameras; nothing is counted while an
-  event is stopped.
+1. **Event Details**: name, who it's hosted by, start and end date and time,
+   and the type (Wedding, Engagement, Pre-wedding, Baby Shoot, Birthday Party,
+   Communion, Anniversary, Corporate Event, or Other with your own words).
+2. **Event Photo** (optional): drag a JPG, PNG or WEBP photo in (up to
+   `COVER_MAX_MB`, 15 MB by default) and drag it to frame the card, or press
+   **Skip for Now**.
+
+Nothing is saved until **Create Event**; Back and closing the window keep
+what you typed. The event gets a permanent **Event ID** such as
+`sharma-wedding-3f9a`, a database row, a copy of the enabled Camera Setup
+cameras, and its own folder `data/events/<Event ID>/` (`People/` for guest
+photos, `Cover/` for the event photo, kept apart). A double click or a retried
+request never creates two events (each form sends a request id; the database
+has a unique index on it).
+
+The Events page shows a card per event (photo or a drawing for its type,
+status, dates, unique guests, entries, cameras), grouped Today, Upcoming,
+Yesterday, then by date, with search and type, status and date filters. All
+dates and times use the venue time zone, `VENUE_TIMEZONE` (default
+`Asia/Kolkata`), whatever the browser's clock says.
+
+**Scheduling.** Events start and end by themselves. The dashboard runs a
+small scheduler (every `SCHEDULER_INTERVAL_SECONDS`, 5 s) that sets an event
+running at its start time and stops it at its end time, exactly like the
+Start/End buttons; the camera processor then follows as before. Statuses:
+Scheduled → Starting → Live → Ending → Completed (or Error if the camera
+processor hasn't picked the event up within 2 minutes). The schedule lives in
+PostgreSQL, so it survives restarts and power cuts:
+
+* After a restart, an event whose start time has passed and whose end time
+  hasn't is started then; one that is already running carries on.
+* An event whose **whole** time passed while the computer was off is marked
+  **Missed** and is not started late. You can still press Start Event Now.
+* Only one event runs at a time, so two schedules can't overlap (refused when
+  you save). If an event is still running at another's start time (started by
+  hand), the scheduled one waits instead of stopping it.
+* **Start Event Now** and **End Event Now** always work. Starting an event
+  early keeps its scheduled end; starting it after its end time means it runs
+  until you end it.
+* Several dashboards or a double start never start an event twice (a
+  PostgreSQL advisory lock plus conditional updates). Every change is in the
+  event's **Activity → Start and end history** and the dashboard log.
+
+**Deleting an event** (card menu or Event Settings) asks you to type its
+name. A live event is ended first; the dashboard waits for the camera
+processor's final save, then removes the database rows in one transaction and
+the event's folder. Files Windows still has open are removed shortly after
+by the scheduler. Camera Setup and other events are never touched.
+
 * Upgrading from an older version: cameras from `config/cameras.yaml` are
   moved into the database once, under the `EVENT_SLUG` event from `.env`
   (which is started if nothing is running), and the file is renamed
@@ -574,7 +611,9 @@ docker compose up -d --build
 ```
 headcounter/
   config.py      settings (.env), camera roles and line checks, replay YAML
-  event_registry.py  events: create (idempotent), list, start/stop
+  event_registry.py  events: create (idempotent), list, start/stop, delete
+  event_schedule.py  automatic start/end (scheduler thread in the dashboard)
+  event_cover.py     event photo: checks, re-encoding, framing
   events_api.py  Events page API
   ingest.py      camera threads, reconnects, video replay
   models.py      YOLO11 + ByteTrack, OSNet body re-ID (pretrained), weights lookup

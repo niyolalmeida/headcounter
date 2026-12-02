@@ -129,6 +129,14 @@ class Settings:
     processor_port: int = field(default_factory=lambda: _env_int("PROCESSOR_PORT", 8001))
     processor_url: str = field(default_factory=lambda: _env("PROCESSOR_URL", ""))
 
+    # The venue's time zone: event start/end times are entered and shown in it,
+    # and the Events page groups events by its calendar days.
+    venue_timezone: str = field(default_factory=lambda: _env("VENUE_TIMEZONE", "Asia/Kolkata"))
+    # How often the dashboard's scheduler checks for events due to start or end.
+    scheduler_interval_seconds: float = field(default_factory=lambda: _env_float("SCHEDULER_INTERVAL_SECONDS", 5))
+    # Largest event cover photo accepted (MB).
+    cover_max_mb: float = field(default_factory=lambda: _env_float("COVER_MAX_MB", 15))
+
     dashboard_user: str = field(default_factory=lambda: _env("DASHBOARD_USER", "admin"))
     dashboard_password: str = field(default_factory=lambda: _env("DASHBOARD_PASSWORD", ""))
 

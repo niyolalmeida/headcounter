@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F7F3EC">
 <title>Headcounter</title>
 <script>
 /* Apply the saved appearance before the first paint. Light is the default. */
@@ -28,36 +29,96 @@
 <div id="js-warning" style="background:#F5E6C3;color:#1F1C17;padding:10px 16px;font:15px sans-serif">The dashboard script has not started. Press Ctrl+F5 to reload. If this stays, run <b>.\hc restart</b> and check <b>.\hc logs</b>.</div>
 <a class="skip" href="#main">Skip to content</a>
 <div class="app" id="app">
-  <aside class="rail" id="rail">
-    <a class="brand" href="#/events" aria-label="Headcounter, all events"><span class="brand-mark" aria-hidden="true"></span><span>Headcounter</span></a>
-    <div class="rail-event" id="rail-event" hidden>
-      <a class="back" href="#/events">← All events</a>
-      <p class="rail-event-name" id="rail-event-name"></p>
-      <p class="rail-event-meta" id="rail-event-meta"></p>
+  <header class="topbar">
+    <a class="brand" href="#/events" aria-label="Headcounter, all events"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3.3 2.8-5.2 5.5-5.2s4.9 1.9 5.5 5.2"/><circle cx="16.5" cy="9.2" r="2.5"/><path d="M15.6 14.4c2.6-.2 4.4 1.5 4.9 4.6"/></svg></span><span class="brand-text"><span class="brand-name">Headcounter</span><span class="brand-sub">Guest counting</span></span></a>
+    <button type="button" class="btn small" id="menu-open" aria-controls="side" aria-expanded="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>Menu</button>
+  </header>
+  <div class="scrim" id="scrim"></div>
+  <aside class="side" id="side">
+    <div class="brand-row">
+      <a class="brand" href="#/events" aria-label="Headcounter, all events"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3.3 2.8-5.2 5.5-5.2s4.9 1.9 5.5 5.2"/><circle cx="16.5" cy="9.2" r="2.5"/><path d="M15.6 14.4c2.6-.2 4.4 1.5 4.9 4.6"/></svg></span><span class="brand-text"><span class="brand-name">Headcounter</span><span class="brand-sub">Guest counting</span></span></a>
+      <button type="button" class="icon-btn only-narrow" id="menu-close" aria-label="Close menu"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <nav class="rail-nav" id="nav" aria-label="Main"></nav>
-    <div class="rail-foot" id="proc" aria-live="polite"><span class="dot" id="proc-dot"></span><span id="proc-text">Checking camera processor…</span></div>
+    <nav class="side-nav" id="nav" aria-label="Main"></nav>
+    <div class="side-foot" aria-live="polite">
+      <div class="row"><span class="dot" id="proc-dot"></span><span id="proc-text">Checking camera processor…</span></div>
+      <div class="row clock" id="venue-clock"></div>
+    </div>
   </aside>
   <main class="main" id="main" tabindex="-1"></main>
 </div>
 
-<!-- Create event -->
-<dialog id="event-dialog" aria-labelledby="event-dialog-title">
-  <form id="event-form" method="dialog" novalidate>
-    <h2 id="event-dialog-title">Create event</h2>
-    <p class="dialog-sub">Each wedding or function gets its own guests, photos and activity. Nothing is shared between events.</p>
-    <div class="fields">
-      <label class="field">Event name<input name="name" maxlength="120" required autocomplete="off" placeholder="Sharma Wedding…"></label>
-      <label class="field">Host<input name="host" maxlength="120" required autocomplete="off" placeholder="Sharma family…"></label>
-      <label class="field">Date<input name="event_date" type="date" required></label>
-      <label class="check"><input type="checkbox" name="use_saved_cameras" checked> <span id="event-cams-note">Use the cameras from Camera Setup</span></label>
+<!-- Create event: two steps (details, photo). Nothing is saved until "Create Event". -->
+<dialog id="wizard" class="wizard" aria-labelledby="wz-title">
+  <div class="wizard-shell">
+    <div class="wizard-top">
+      <ol class="steps" aria-label="Progress">
+        <li id="wz-s1" aria-current="step"><span class="n">01</span><span class="label">Event Details</span></li>
+        <li aria-hidden="true"><span class="bar" id="wz-bar"></span></li>
+        <li id="wz-s2"><span class="n">02</span><span class="label">Event Photo</span></li>
+      </ol>
+      <button type="button" class="icon-btn" id="wz-close" aria-label="Close (your details are kept)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <p class="form-error" id="event-error" role="alert"></p>
-    <div class="dialog-actions">
-      <button type="button" class="btn" data-close>Cancel</button>
-      <button type="submit" class="btn primary" id="event-create">Create event</button>
+    <div class="wizard-body" id="wz-body">
+      <form id="wz-form-1" class="wizard-step" novalidate>
+        <div class="wizard-head"><span class="overline">Step 1 of 2</span><h2 id="wz-title" tabindex="-1">Create New Event</h2>
+          <p>Name the event and set when it runs. It starts and ends by itself at these times, using the cameras from Camera Setup.</p></div>
+        <div class="draft-note" id="wz-draft" hidden><span>You’re continuing an event you started creating.</span><button type="button" class="btn small quiet" id="wz-reset">Start over</button></div>
+        <div class="fields">
+          <label class="field">Event Name<input class="input-hero" name="name" maxlength="120" autocomplete="off" placeholder="e.g. Neil’s House Wedding…" aria-describedby="err-name"><span class="err" id="err-name" role="alert"></span></label>
+          <label class="field">Hosted by<input name="host" maxlength="120" autocomplete="off" placeholder="e.g. The D’Souza family…" aria-describedby="err-host"><small>The family or client. Shown inside the event.</small><span class="err" id="err-host" role="alert"></span></label>
+          <div class="wizard-grid">
+            <fieldset class="field"><legend>Starts</legend>
+              <div class="when"><input type="date" name="start_date" aria-label="Start date" required><input type="time" name="start_time" aria-label="Start time" step="300" required></div>
+              <span class="err" id="err-start" role="alert"></span></fieldset>
+            <fieldset class="field"><legend>Ends</legend>
+              <div class="when"><input type="date" name="end_date" aria-label="End date" required><input type="time" name="end_time" aria-label="End time" step="300" required></div>
+              <span class="err" id="err-end" role="alert"></span></fieldset>
+          </div>
+          <div class="schedule-summary" id="wz-summary" hidden></div>
+          <div class="wizard-grid">
+            <label class="field">Event Type<select name="event_type" aria-describedby="err-type"><option value="">Choose a type…</option></select><span class="err" id="err-type" role="alert"></span></label>
+            <label class="field" id="wz-other-wrap" hidden>Describe the event<input name="event_type_other" maxlength="60" autocomplete="off" placeholder="e.g. Naming ceremony…"><span class="err" id="err-other" role="alert"></span></label>
+          </div>
+        </div>
+      </form>
+      <form id="wz-form-2" class="wizard-step" novalidate hidden>
+        <div class="wizard-head"><span class="overline">Step 2 of 2 · Optional</span><h2 id="wz-title-2" tabindex="-1">Add an Event Photo</h2>
+          <p>Add a photograph to personalise your event. This image will appear on your Events dashboard and make it easier to recognise and find the event later.</p></div>
+        <label class="drop" id="wz-drop">
+          <input type="file" id="wz-file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
+          <span class="drop-inner">
+            <span class="drop-icon" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><circle cx="8.5" cy="9.5" r="1.8"/><path d="M21 15.5l-4.6-4.6a1.5 1.5 0 0 0-2.1 0L6 19.5"/></svg></span>
+            <span class="drop-title">Add a Photo</span>
+            <span class="drop-text">Drag and drop your event photo here</span>
+            <span class="drop-or">or choose a photo from your device</span>
+            <span class="btn primary" id="wz-choose" role="button" tabindex="0">Choose Photo</span>
+            <span class="drop-types" id="wz-types">JPG, PNG or WEBP supported</span>
+          </span>
+        </label>
+        <div class="preview" id="wz-preview" hidden>
+          <div class="cover-frame draggable" id="wz-frame" tabindex="0" role="img" aria-label="Cover preview. Drag, or use the arrow keys, to choose what shows on the event card.">
+            <img id="wz-img" alt="" width="1200" height="800">
+            <span class="drag-hint"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg>Drag to position the photo on the card</span>
+          </div>
+          <div class="preview-bar">
+            <div class="file"><b id="wz-fname"></b><span id="wz-fmeta"></span></div>
+            <div class="actions"><button type="button" class="btn" id="wz-replace">Replace Photo</button><button type="button" class="btn danger-quiet" id="wz-remove">Remove Photo</button></div>
+          </div>
+        </div>
+        <p class="upload-error" id="wz-upload-error" role="alert"></p>
+      </form>
     </div>
-  </form>
+    <div class="wizard-foot">
+      <p class="form-error" id="wz-error" role="alert"></p>
+      <button type="button" class="btn" id="wz-cancel">Cancel</button>
+      <button type="button" class="btn quiet" id="wz-back" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Back to Event Details</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="wz-skip" hidden>Skip for Now</button>
+      <button type="button" class="btn primary large" id="wz-next">Continue to Event Photo</button>
+      <button type="button" class="btn primary large" id="wz-create" hidden>Create Event</button>
+    </div>
+  </div>
 </dialog>
 
 <!-- Add / edit camera (Camera Setup, or one event's own copy) -->

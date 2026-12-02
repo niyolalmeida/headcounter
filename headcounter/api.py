@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect, status
@@ -22,7 +23,38 @@ from .live import live_key
 
 load_env_file()
 settings = Settings()
-app = FastAPI(title="Headcounter", docs_url=None, redoc_url=None)
+scheduler = None
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    """The event scheduler starts and stops with the dashboard. It reconciles
+    events at once on startup (events due or overdue while the PC was off),
+    then checks every SCHEDULER_INTERVAL_SECONDS. HC_SCHEDULER=off disables it
+    (for a second dashboard pointing at the same database it is not needed:
+    an advisory lock already lets only one act)."""
+    import logging
+    import os
+
+    global scheduler
+    if os.environ.get("HC_SCHEDULER", "on").lower() not in ("0", "off", "false", "no"):
+        from .event_schedule import EventScheduler
+        from .storage import events_root as _events_root
+
+        try:
+            db().apply_schema()
+        except Exception as exc:  # noqa: BLE001 - the database may come up later
+            logging.getLogger(__name__).warning("schema not applied yet: %s", exc)
+        scheduler = EventScheduler(settings.database_url, settings.scheduler_interval_seconds, _events_root(settings))
+        scheduler.start()
+    try:
+        yield
+    finally:
+        if scheduler:
+            scheduler.stop()
+
+
+app = FastAPI(title="Headcounter", docs_url=None, redoc_url=None, lifespan=lifespan)
 security = HTTPBasic()
 STATIC = Path(__file__).parent / "static"
 
