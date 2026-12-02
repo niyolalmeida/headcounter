@@ -96,7 +96,7 @@ button { touch-action: manipulation; }
 .skip:focus { left: 8px; }
 svg.i { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 /* the display voice: Mona Sans, set wide, tabular figures */
-.display, .page-head h1, .event-title, .ev-name, .date-num, .hero-num, .stat-num, .wizard-head h2, dialog h2, .empty h2, .brand-name, .profile-code {
+.display, .page-head h1, .event-title, .ev-name, .date-num, .hero-num, .stat-num, .wizard-head h2, dialog h2, .empty h2, .brand-name, .profile-code, .login-card h1 {
   font-family: var(--display); font-feature-settings: normal; font-stretch: var(--wide); font-variant-numeric: lining-nums proportional-nums;
 }
 
@@ -133,6 +133,18 @@ svg.i { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none;
 .side-nav .create .plus svg { width: 16px; height: 16px; stroke-width: 2; }
 .side-nav .create > svg.i:first-child { color: var(--ink-3); }
 .side-foot { margin-top: auto; display: grid; gap: 6px; padding: var(--s3) var(--s3) 0; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--ink-2); }
+.side-foot .logout { width: 100%; justify-content: center; margin-bottom: 6px; }
+.login-screen { min-height: 100dvh; display: grid; place-items: center; padding: var(--s6); background: var(--cream); }
+.login-card {
+  width: min(100%, 24rem); display: grid; gap: var(--s5);
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2); padding: var(--s6);
+}
+.login-card h1 { font-weight: 640; font-size: 32px; letter-spacing: -.02em; }
+.login-card .lede { color: var(--ink-2); margin-top: 6px; }
+.login-card .btn { width: 100%; }
+.login-card .err { color: var(--bad); font-weight: 500; font-size: 13.5px; }
+.login-card .err[hidden] { display: none; }
 .side-foot .row { display: flex; align-items: center; gap: 8px; padding-top: 10px; }
 .side-foot .row + .row { padding-top: 0; }
 .side-foot .clock { color: var(--ink-3); font-variant-numeric: tabular-nums; padding-left: 16px; }

@@ -180,6 +180,6 @@ def test_export_rules(web, database, tmp_path):
     for o in out:
         z = zipfile.ZipFile(io.BytesIO(web.get(o["download_url"]).content))
         assert z.testzip() is None and o["photos"] == meta["photos"]
-    # Login is required.
-    web.auth = None
+    # Login is required. Dropping the session cookie is what logging out does.
+    web.cookies.clear()
     assert web.post(f"/api/events/{ev['slug']}/people-export").status_code == 401

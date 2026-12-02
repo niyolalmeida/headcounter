@@ -38,7 +38,7 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: `$
 
 (async () => {
   const browser = await chromium.launch();
-  const ctx = await browser.newContext({ httpCredentials: { username: USER, password: PASSWORD }, viewport: { width: 1440, height: 900 } });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   const errors = [], leaks = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -48,6 +48,15 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: `$
   });
   page.on("websocket", (ws) => ws.on("framereceived", (f) => { if (secrets.some((s) => String(f.payload).includes(s))) leaks.push(ws.url()); }));
   const getJson = (u) => page.evaluate(async (u) => (await fetch(u)).json(), u);
+
+  // Sign in on the login page. The session cookie is what later requests use.
+  await page.goto(`${BASE}/login`);
+  await page.fill('input[name="username"]', USER);
+  await page.fill('input[name="password"]', PASSWORD);
+  await Promise.all([
+    page.waitForURL((url) => !url.pathname.endsWith("/login"), { timeout: 15000 }),
+    page.click('button[type="submit"]'),
+  ]);
 
   // 54. Events home page.
   await page.goto(`${BASE}/#/events`);

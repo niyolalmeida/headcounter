@@ -231,7 +231,9 @@ def people(monkeypatch, tmp_path, store):
     from headcounter.storage import EventStorage
 
     c = TestClient(api.app)
-    c.auth = ("admin", "secret")
+    from conftest import login_dashboard
+
+    login_dashboard(c)
     return c, EventStorage(tmp_path / "events", store_slug(store))
 
 
@@ -293,7 +295,9 @@ def test_merge_with_one_photo_per_camera_keeps_only_the_best(people, store, monk
     from fastapi.testclient import TestClient
 
     c = TestClient(api.app)
-    c.auth = ("admin", "secret")
+    from conftest import login_dashboard
+
+    login_dashboard(c)
     _, disk = people
     a = add_person(store, disk, cam="gate", score=0.3)
     b = add_person(store, disk, cam="gate", score=0.9)
@@ -361,10 +365,13 @@ def test_detection_events_saved_and_listed(monkeypatch, tmp_path):
 
     importlib.reload(api)
     c = TestClient(api.app)
-    rows = c.get(f"/api/events?event={slug}", auth=("admin", "secret")).json()["events"]
+    from conftest import login_dashboard
+
+    login_dashboard(c)
+    rows = c.get(f"/api/events?event={slug}").json()["events"]
     assert [r["type"] for r in rows] == ["guest_matched", "track_created"]  # newest first
     assert rows[0]["person_id"] == "GUEST_001" and rows[0]["confidence"] == pytest.approx(0.71)
-    only = c.get(f"/api/events?event={slug}&type=track_created", auth=("admin", "secret")).json()["events"]
+    only = c.get(f"/api/events?event={slug}&type=track_created").json()["events"]
     assert len(only) == 1
 
 

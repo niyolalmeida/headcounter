@@ -115,7 +115,7 @@ Headcounter commands (run in the headcounter folder):
   hc replay [event-name]         test with videos in the videos folder
   hc reid-test                   cross-camera test: one person walks ENTRY -> HALL -> BUFFET -> EXIT
                                  (options: --steps "Entrance,Hall,Buffet,Exit"  --record  --no-db)
-  hc reset-password              forgot the dashboard password? prints a new one
+  hc reset-password              forgot the dashboard password? prints a new one and updates the login page
   hc cleanup                     delete photos older than RETENTION_DAYS now
   hc backup                      back up the database now
 Dashboard: http://localhost:8000

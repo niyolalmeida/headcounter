@@ -419,10 +419,13 @@ PostgreSQL (updated every few seconds).
    for each camera (name, RTSP link, role, **Test connection**, drag the line
    for ENTRY/EXIT, Save) and press **Start event**. Nothing to edit in
    `.env` and no restart.
-5. Open the dashboard: `http://<machine-ip>:8000` (login `admin` and the
-   printed password). Forgot it? Run
+5. Open the dashboard: `http://<machine-ip>:8000` and sign in on the login
+   page (`admin` and the printed password). The first start stores that
+   password as a hash; later sign-ins use the database, not the file. Forgot
+   it? Run
    `sudo -u headcounter /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --env /opt/headcounter/.env`
-   and restart both services.
+   (updates the login and `.env`) and restart both services so the camera
+   processor's private link matches.
 
 Useful commands:
 

@@ -100,7 +100,9 @@ def test_cover_uploads_are_validated(web, monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
     small = TestClient(api.app)
-    small.auth = ("admin", "secret")
+    from conftest import login_dashboard
+
+    login_dashboard(small)
     r = small.put(url, content=image(), headers={"Content-Type": "image/jpeg"})
     assert r.status_code == 413 and "too large" in r.json()["detail"]
 

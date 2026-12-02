@@ -117,8 +117,8 @@ In the PowerShell window in `C:\headcounter`:
 .\hc reset-password
 ```
 
-It prints a new password (user name `admin`) and restarts Headcounter.
-To choose your own: `.\hc reset-password MyNewPassword`.
+It prints a new password (user name `admin`), stores it for the login page, and restarts Headcounter.
+Sign in at http://localhost:8000. To choose your own: `.\hc reset-password MyNewPassword`.
 
 ### 7. People folders and the review queue
 
@@ -286,7 +286,7 @@ journalctl -u headcounter-processor -f # watch the log
 Dashboard: http://localhost:8000. Create the event and add cameras on the
 website as in Windows steps 4 and 5. People folders: `/var/lib/headcounter/events/`.
 
-Forgot the dashboard password:
+Forgot the dashboard password (this updates the login page and `.env`; restart so the camera processor's private link matches):
 
 ```bash
 sudo -u headcounter /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --env /opt/headcounter/.env
