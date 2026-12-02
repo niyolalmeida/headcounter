@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-02T07:15:00Z",
+  "title": "Design System: Headcounter",
+  "extensions": {
+    "colorMeta": {
+      "sky": { "role": "primary", "displayName": "Venue Sky", "canonical": "#A3CBEC" },
+      "sky-ink": { "role": "primary", "displayName": "Deep Sky Ink", "canonical": "#1F5785" },
+      "sky-soft": { "role": "primary", "displayName": "Sky Wash", "canonical": "#E9F2FB" },
+      "cream": { "role": "neutral", "displayName": "Venue Cream", "canonical": "#F3EEE4" },
+      "canvas": { "role": "neutral", "displayName": "Canvas", "canonical": "#FBFAF7" },
+      "surface": { "role": "neutral", "displayName": "Card White", "canonical": "#FFFFFF" },
+      "sunken": { "role": "neutral", "displayName": "Sunken Linen", "canonical": "#F4F0E8" },
+      "ink": { "role": "neutral", "displayName": "Charcoal", "canonical": "#1F2328" },
+      "ink-2": { "role": "neutral", "displayName": "Slate", "canonical": "#4D535B" },
+      "ink-3": { "role": "neutral", "displayName": "Muted Grey", "canonical": "#686D75" },
+      "ok": { "role": "state", "displayName": "Live Green", "canonical": "#2B6B4A" },
+      "bad": { "role": "state", "displayName": "Restrained Red", "canonical": "#A3392C" }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "The Overview guest count only." },
+      "headline": { "displayName": "Headline", "purpose": "Page titles and the event title, one per page." },
+      "title": { "displayName": "Title", "purpose": "Card names, dialog and empty-state titles, section heads." },
+      "body": { "displayName": "Body", "purpose": "All interface text." },
+      "label": { "displayName": "Label", "purpose": "Field labels, table headers, stat labels. Never uppercase-tracked." }
+    },
+    "shadows": [
+      { "name": "rest", "value": "0 1px 2px rgb(31 35 40 / 5%), 0 4px 14px -8px rgb(31 35 40 / 12%)", "purpose": "Selected nav item, active segment." },
+      { "name": "lift", "value": "0 2px 4px rgb(31 35 40 / 4%), 0 18px 36px -18px rgb(31 35 40 / 28%)", "purpose": "Event card hover." },
+      { "name": "overlay", "value": "0 24px 56px -20px rgb(31 35 40 / 34%), 0 4px 12px rgb(31 35 40 / 8%)", "purpose": "Dialogs, menus, toasts, drawer." }
+    ],
+    "motion": [
+      { "name": "ease", "value": "cubic-bezier(.23, 1, .32, 1)", "purpose": "Presses, menus, dialogs, card lift, tab underline (150-250 ms)." },
+      { "name": "ease-in-out", "value": "cubic-bezier(.77, 0, .175, 1)", "purpose": "On-screen movement." },
+      { "name": "ease-drawer", "value": "cubic-bezier(.32, .72, 0, 1)", "purpose": "Phone sidebar drawer (260 ms)." }
+    ],
+    "breakpoints": [
+      { "name": "xl", "value": "1320px" },
+      { "name": "lg", "value": "1180px" },
+      { "name": "drawer", "value": "960px" },
+      { "name": "md", "value": "860px" },
+      { "name": "sm", "value": "560px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one primary action per view: Create Event, Save, Start Event Now.",
+      "html": "<button class=\"ds-btn-primary\">Create Event</button>",
+      "css": ".ds-btn-primary { height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid #8DB4D6; background: #A3CBEC; color: #1F2328; font: 620 14.5px/1 Geist, system-ui, sans-serif; box-shadow: 0 1px 2px rgb(31 87 133 / 18%), inset 0 1px 0 rgb(255 255 255 / 35%); cursor: pointer; transition: background-color .16s ease, transform .16s cubic-bezier(.23,1,.32,1); } .ds-btn-primary:hover { background: #8FBFE7; } .ds-btn-primary:active { transform: scale(.97); } .ds-btn-primary:focus-visible { outline: 2px solid #1F5785; outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Every other action.",
+      "html": "<button class=\"ds-btn\">Needs review</button>",
+      "css": ".ds-btn { height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid #D5CCBD; background: #fff; color: #1F2328; font: 550 14.5px/1 Geist, system-ui, sans-serif; box-shadow: 0 1px 1px rgb(31 35 40 / 4%); cursor: pointer; transition: background-color .16s ease, border-color .16s ease, transform .16s cubic-bezier(.23,1,.32,1); } .ds-btn:hover { background: #F4F0E8; } .ds-btn:active { transform: scale(.97); } .ds-btn:focus-visible { outline: 2px solid #1F5785; outline-offset: 2px; }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Labelled input with hint; light-blue focus ring.",
+      "html": "<label class=\"ds-field\">Event name<input class=\"ds-input\" placeholder=\"e.g. The D’Souza Wedding…\"></label>",
+      "css": ".ds-field { display: grid; gap: 8px; font: 560 14px/1.3 Geist, system-ui, sans-serif; color: #1F2328; } .ds-input { height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5CCBD; background: #fff; color: #1F2328; font: 400 15px Geist, system-ui, sans-serif; transition: border-color .16s ease, box-shadow .16s ease; } .ds-input::placeholder { color: #686D75; } .ds-input:focus-visible { outline: none; border-color: #1F5785; box-shadow: 0 0 0 3px rgb(163 203 236 / 60%); }"
+    },
+    {
+      "name": "Status Chip",
+      "kind": "chip",
+      "refersTo": "chip-live",
+      "description": "A dot and a word; green only for live.",
+      "html": "<span class=\"ds-chip ds-chip-live\">Live</span> <span class=\"ds-chip\">Completed</span>",
+      "css": ".ds-chip { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px; border-radius: 6px; font: 600 13px/1 Geist, system-ui, sans-serif; background: #F4F0E8; color: #4D535B; } .ds-chip::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; } .ds-chip-live { background: #E3F1E8; color: #2B6B4A; } .ds-chip-live::before { background: #3A9D68; }"
+    },
+    {
+      "name": "Guest Code",
+      "kind": "custom",
+      "refersTo": "guest-code",
+      "description": "Anonymous guest code badge, linking to the profile.",
+      "html": "<a class=\"ds-gcode\" href=\"#\">G-0012</a>",
+      "css": ".ds-gcode { display: inline-flex; align-items: center; height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid #D5CCBD; background: #fff; color: #1F5785; font: 620 13.5px/1 'Mona Sans', Geist, sans-serif; text-decoration: none; transition: border-color .16s ease, background-color .16s ease; } .ds-gcode:hover { border-color: #1F5785; background: #E9F2FB; } .ds-gcode:focus-visible { outline: 2px solid #1F5785; outline-offset: 2px; }"
+    },
+    {
+      "name": "Current Nav Item",
+      "kind": "nav",
+      "refersTo": "nav-item-current",
+      "description": "Sidebar item; the current page is a white raised surface with a blue icon.",
+      "html": "<nav class=\"ds-nav\"><a aria-current=\"page\" href=\"#\"><svg viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M3 10h18M8 3v4M16 3v4\"/></svg>Events</a><a href=\"#\"><svg viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z\"/></svg>Settings</a></nav>",
+      "css": ".ds-nav { display: grid; gap: 2px; width: 216px; padding: 12px; background: #F3EEE4; } .ds-nav a { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid transparent; color: #4D535B; font: 500 15px Geist, system-ui, sans-serif; text-decoration: none; transition: background-color .16s ease, color .16s ease; } .ds-nav a:hover { background: #EAE3D6; color: #1F2328; } .ds-nav a[aria-current=page] { background: #fff; border-color: #E8E2D7; color: #1F2328; font-weight: 600; box-shadow: 0 1px 2px rgb(31 35 40 / 5%), 0 4px 14px -8px rgb(31 35 40 / 12%); } .ds-nav svg { width: 20px; height: 20px; fill: none; stroke: #686D75; stroke-width: 1.6; } .ds-nav a[aria-current=page] svg { stroke: #1F5785; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Polished Standard",
+    "overview": "The category standard played straight, at the craft level of Linear and Stripe, with no signature motif. Warm cream shell, white cards on a near-white canvas, charcoal text, one light-blue accent for the primary action and the current place. Event cover photographs identify events; on an event screen the unique-guest figure is always the loudest thing.",
+    "keyCharacteristics": [
+      "Cream sidebar, white cards, charcoal text, one light-blue accent",
+      "Mona Sans headings and figures, Geist interface text",
+      "Photographic event cards on an agenda grouped by venue day",
+      "Status in words first, colour second",
+      "Soft offset shadows, 16 px card radius, no pill buttons",
+      "Motion of 150-250 ms on strong ease-out curves"
+    ],
+    "rules": [
+      { "name": "The One Accent Rule", "body": "Light blue marks only the primary action and the current place.", "section": "colors" },
+      { "name": "The Word-First Rule", "body": "Every status is a chip with a word; colour reinforces it.", "section": "colors" },
+      { "name": "The Plain Zero Rule", "body": "Mona Sans figures are proportional lining; tabular figures belong to Geist.", "section": "typography" },
+      { "name": "The No Kicker Rule", "body": "No label above a heading; status, type and dates sit beneath the title.", "section": "typography" },
+      { "name": "The Soft Offset Rule", "body": "Shadows are offset plus blur, never a halo or hard block.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do make the unique-guest figure the largest element on an event screen.",
+      "Do use Venue Sky only for the primary action and Deep Sky Ink for the current place, links and focus.",
+      "Do animate only transform, opacity and colour, 150-250 ms, cubic-bezier(.23,1,.32,1).",
+      "Do show an empty state that says what will appear and when."
+    ],
+    "donts": [
+      "Don't place kicker or eyebrow labels above headings, or coloured side bars on rounded boxes.",
+      "Don't use gradients, glass, glow, hard offset shadows or pill buttons.",
+      "Don't use emoji or unicode glyphs as icons, or monospace for data.",
+      "Don't show sample data, RTSP passwords or file-system paths."
+    ]
+  }
+}

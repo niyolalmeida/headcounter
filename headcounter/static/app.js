@@ -160,6 +160,10 @@ const PHASE = {
 const chip = (key) => { const [text, cls] = STATUS[key] || [key, ""]; return h("span", { class: `chip ${cls}` }, text); };
 const phaseChip = (ev) => { const [text, cls] = PHASE[ev.phase] || PHASE.draft; return h("span", { class: `chip ${cls}`, title: ev.phase_note || null }, text); };
 const zoneBadge = (z) => h("span", { class: "zone" }, z);
+/* G-0012 as a badge; a link to the profile when an event is given. */
+const guestCode = (pid, slug = null, cls = "") => (slug
+  ? h("a", { class: `gcode ${cls}`, href: `#/e/${enc(slug)}/people/${pid}` }, code(pid))
+  : h("span", { class: `gcode ${cls}` }, code(pid)));
 const EVENT_LABELS = {
   guest_new: "New guest", guest_matched: "Guest recognised", guest_merged: "Guests merged", photo_captured: "Photo captured",
   match_uncertain: "Uncertain match", review_queued: "Sent for review", zone_entered: "Entered area",
@@ -189,6 +193,8 @@ const ICON_PATHS = {
   clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
   users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.6-3.6 3.2-5.8 6.5-5.8s5.9 2.2 6.5 5.8M16 4.2a3.5 3.5 0 0 1 0 6.6M18.5 14.5c1.7.8 2.8 2.6 3.1 5.5",
   pin: "M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
+  up: "M6 15l6-6 6 6",
+  down: "M6 9l6 6 6-6",
 };
 function icon(name, cls = "i") {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -235,6 +241,7 @@ const fmtVTime = (t) => (t ? tzFmt("t", { hour: "numeric", minute: "2-digit" }).
 const fmtVDay = (t) => (t ? tzFmt("d", { weekday: "short", day: "numeric", month: "short" }).format(new Date(t * 1000)) : "–");
 const fmtVDayLong = (iso) => new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date(`${iso}T12:00:00Z`));
 const fmtVWeekday = (iso) => new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "long" }).format(new Date(`${iso}T12:00:00Z`));
+const fmtVMonthYear = (iso) => new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "long", year: "numeric" }).format(new Date(`${iso}T12:00:00Z`));
 const fmtVDate = (iso) => new Intl.DateTimeFormat(undefined, { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" }).format(new Date(`${iso}T12:00:00Z`));
 const tzShort = () => { try { return tzFmt("z", { timeZoneName: "short" }).formatToParts(new Date()).find((p) => p.type === "timeZoneName").value; } catch (e) { return S.tz; } };
 /* "Sat, 5 Dec · 6:00 pm – 11:30 pm" (end date added when it differs). */
@@ -473,14 +480,20 @@ function renderEvents(main) {
     for (const key of order) {
       const evs = groups.get(key).slice().sort((a, b) => (key === "upcoming" ? evSortTime(a) - evSortTime(b) : evSortTime(b) - evSortTime(a)) * (oldest ? -1 : 1));
       if (key === "today") evs.sort((a, b) => (["live", "starting"].includes(b.phase) ? 1 : 0) - (["live", "starting"].includes(a.phase) ? 1 : 0));
-      let over, title;
-      if (key === "today") { over = "Today"; title = fmtVDayLong(today); }
-      else if (key === "upcoming") { over = "Upcoming"; title = "Scheduled events"; }
-      else if (key === yesterday) { over = "Yesterday"; title = fmtVDayLong(key); }
-      else { over = fmtVWeekday(key); title = fmtVDate(key); }
-      body.append(h("section", { class: "date-group", "aria-label": `${over}, ${title}` },
-        h("div", { class: "date-head" }, h("div", null, h("p", { class: "overline" }, over), h("h2", null, title)), h("span", { class: "count" }, plural(evs.length, "event"))),
-        h("div", { class: "event-grid" }, evs.map(eventCard))));
+      let over, title, big;
+      const dayIso = key === "today" ? today : key;
+      if (key === "upcoming") { over = "Upcoming"; title = "Scheduled to start by themselves"; }
+      else {
+        over = key === "today" ? "Today" : key === yesterday ? "Yesterday" : fmtVWeekday(dayIso);
+        big = String(Number(dayIso.slice(8, 10))).padStart(2, "0");
+        title = key === "today" || key === yesterday ? fmtVDayLong(dayIso).replace(/,? \d{4}$/, "") : fmtVMonthYear(dayIso);
+      }
+      // The live event (or the first event today) gets the whole row.
+      const feature = key === "today" && evs.length ? evs[0] : null;
+      body.append(h("section", { class: `date-group${key === "today" ? " is-today" : ""}`, "aria-label": `${over}, ${key === "upcoming" ? title : fmtVDayLong(dayIso)}` },
+        h("div", { class: `date-head${key === "upcoming" ? " no-num" : ""}` }, key === "upcoming" ? null : h("p", { class: "date-num", "aria-hidden": "true" }, big),
+          h("p", { class: "overline" }, over), h("h2", null, title), h("span", { class: "count" }, plural(evs.length, "event"))),
+        h("div", { class: "event-grid" }, evs.map((e) => eventCard(e, e === feature)))));
     }
   }
   if (S.loaded) draw();
@@ -501,7 +514,7 @@ function cameraFigure(ev) {
   }
   return [h("b", null, String(ev.enabled_cameras ?? ev.cameras)), ev.enabled_cameras === 1 ? "Camera" : "Cameras"];
 }
-function eventCard(ev) {
+function eventCard(ev, feature = false) {
   const href = `#/e/${enc(ev.slug)}/overview`;
   const menuBtn = h("button", { type: "button", class: "ev-menu-btn", "aria-label": `More actions for ${ev.name}`, "aria-haspopup": "menu", "aria-expanded": "false" }, icon("more"));
   menuBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); showMenu(menuBtn, eventMenuItems(ev)); };
@@ -510,17 +523,21 @@ function eventCard(ev) {
   if (ev.phase === "scheduled" && ev.starts_at) note = ev.phase_note || `Starts automatically ${fmtAgoUntil(ev.starts_at)}`;
   else if (ev.phase === "missed") note = "Didn’t run: the computer was off during the scheduled time";
   else if (ev.phase === "error") note = ev.phase_note;
-  return h("article", { class: "ev-card" },
-    h("div", { class: "ev-cover" }, ev.cover ? coverImg(ev, "card", { loading: "lazy" }) : placeholder(ev), phaseChip(ev), menuBtn),
-    h("div", { class: "ev-body" },
-      h("p", { class: "ev-type" }, ev.event_type_label || "Event"),
-      h("h3", { class: "ev-name" }, h("a", { href }, ev.name)),
-      h("p", { class: "ev-when" }, whenText(ev)),
-      note ? h("p", { class: "ev-note" }, note) : null),
-    h("div", { class: "ev-stats" },
-      h("div", null, h("b", null, fmtNum(ev.guests)), h("span", null, "Unique guests")),
-      h("div", null, h("b", null, fmtNum(ev.entries)), h("span", null, "Entries")),
-      h("div", null, camB, h("span", null, camLabel))));
+  const bodyEl = h("div", { class: "ev-body" },
+    h("h3", { class: "ev-name" }, h("a", { href }, ev.name)),
+    h("p", { class: "ev-when" }, h("span", { class: "ev-type" }, ev.event_type_label || "Event"), h("span", { class: "sep", "aria-hidden": "true" }, "·"), h("span", null, whenText(ev))),
+    feature && ev.host ? h("p", { class: "ev-note" }, `Hosted by ${ev.host}`) : null,
+    note ? h("p", { class: "ev-note" }, note) : null);
+  // Nothing has been counted before an event first runs: a dash, not a zero that reads as a result.
+  const notYet = ["draft", "scheduled", "missed"].includes(ev.phase) && !ev.guests && !ev.entries;
+  const stats = h("div", { class: "ev-stats" },
+    h("div", null, h("b", { class: notYet ? "pending" : null }, notYet ? (feature ? "Not started" : "–") : fmtNum(ev.guests)), h("span", null, "Unique guests")),
+    h("div", null, h("b", null, notYet ? "–" : fmtNum(ev.entries)), h("span", null, "Entries")),
+    h("div", null, camB, h("span", null, camLabel)));
+  const cover = h("div", { class: "ev-cover" }, ev.cover ? coverImg(ev, feature ? "full" : "card", { loading: feature ? "eager" : "lazy" }) : placeholder(ev), phaseChip(ev), menuBtn);
+  return feature
+    ? h("article", { class: "ev-card feature" }, cover, h("div", { class: "ev-right" }, bodyEl, stats))
+    : h("article", { class: "ev-card" }, cover, bodyEl, stats);
 }
 function fmtAgoUntil(t) {
   const s = t - Date.now() / 1000;
@@ -967,8 +984,8 @@ function setupRow(c, i, all, reload) {
         reload();
       } }, "Delete"),
       h("span", { class: "order-btns" },
-        h("button", { type: "button", "aria-label": `Move ${c.name} up`, disabled: i === 0, onclick: () => move(-1) }, "▲"),
-        h("button", { type: "button", "aria-label": `Move ${c.name} down`, disabled: i === all.length - 1, onclick: () => move(1) }, "▼"))));
+        h("button", { type: "button", "aria-label": `Move ${c.name} up`, disabled: i === 0, onclick: () => move(-1) }, icon("up")),
+        h("button", { type: "button", "aria-label": `Move ${c.name} down`, disabled: i === all.length - 1, onclick: () => move(1) }, icon("down")))));
 }
 
 /* ============================================================== SETTINGS */
@@ -1060,12 +1077,12 @@ function eventHeader(ev, r) {
       h("a", { class: "event-thumb", href: `${base}/settings`, title: ev.cover ? "Change the event photo" : "Add an event photo", "aria-label": ev.cover ? "Change the event photo" : "Add an event photo" },
         ev.cover ? coverImg(ev, "card") : placeholder(ev, true)),
       h("div", { style: "min-width:0" },
-        h("div", { class: "event-kicker" }, h("span", { class: "ev-type" }, ev.event_type_label || "Event"), phaseChip(ev)),
         h("h1", { class: "event-title" }, ev.name),
+        h("div", { class: "event-kicker" }, phaseChip(ev), h("span", { class: "ev-type" }, ev.event_type_label || "Event"),
+          note ? h("span", { class: ev.phase === "error" || ev.phase === "missed" ? "bad-text" : "muted" }, note) : null),
         h("p", { class: "event-meta" },
           h("span", null, icon("clock"), ev.starts_at ? `${whenText(ev)} (${tzShort()})` : whenText(ev)),
-          ev.host ? h("span", null, icon("users"), ev.host) : null,
-          note ? h("span", { class: ev.phase === "error" || ev.phase === "missed" ? "bad-text" : "muted" }, note) : null)),
+          ev.host ? h("span", null, icon("users"), ev.host) : null)),
       h("div", { class: "actions" }, act)),
     tabs);
 }
@@ -1086,14 +1103,17 @@ function renderOverview(body, ev) {
   const banner = notRunningBanner(ev, "Totals below are final."); if (banner) body.append(banner);
   const N = {};
   const num = (k, cls) => (N[k] = h(cls === "hero" ? "p" : "b", { class: cls === "hero" ? "hero-num" : "stat-num", "aria-live": "polite" }, "–"));
+  const trend = h("div", { class: "hero-trend" });
   const hero = h("section", { class: "hero", "aria-label": "Counts" },
-    h("div", { class: "card hero-lead" },
-      h("div", { class: "seg", role: "group", "aria-label": "Large number" },
-        h("button", { type: "button", "data-count-mode": "unique", onclick: () => applyCountMode("unique") }, "Unique guests"),
-        h("button", { type: "button", "data-count-mode": "total", onclick: () => applyCountMode("total") }, "Total entries")),
+    h("div", { class: "hero-lead" },
+      h("div", { class: "hero-top" }, h("h2", { class: "hero-title" }, isRunning(ev.slug) ? "Guest count, live" : "Guest count"),
+        h("div", { class: "seg", role: "group", "aria-label": "Large number" },
+          h("button", { type: "button", "data-count-mode": "unique", onclick: () => applyCountMode("unique") }, "Unique guests"),
+          h("button", { type: "button", "data-count-mode": "total", onclick: () => applyCountMode("total") }, "Total entries"))),
       h("div", { class: "count-figure", "data-mode": "unique" }, num("unique", "hero"), h("p", { class: "hero-note" }, "Confirmed people, counted once each however often they are seen.")),
-      h("div", { class: "count-figure", "data-mode": "total" }, h("p", { class: "hero-num", id: "total", "aria-live": "polite" }, "–"), h("p", { class: "hero-note" }, "Every confirmed entry. Someone who leaves and comes back is counted again."))),
-    h("div", { class: "card flow" },
+      h("div", { class: "count-figure", "data-mode": "total" }, h("p", { class: "hero-num", id: "total", "aria-live": "polite" }, "–"), h("p", { class: "hero-note" }, "Every confirmed entry. Someone who leaves and comes back is counted again.")),
+      trend),
+    h("div", { class: "flow" },
       h("div", null, h("span", { class: "overline" }, "Inside now"), num("inside"), h("span", { class: "stat-def" }, "Entered and not yet seen leaving")),
       h("div", null, h("span", { class: "overline" }, "Entries"), num("entries"), h("span", { class: "stat-def" }, "Confirmed crossings in at entry cameras")),
       h("div", null, h("span", { class: "overline" }, "Exits"), num("exits"), h("span", { class: "stat-def" }, "Confirmed crossings out at exit cameras"))));
@@ -1115,19 +1135,19 @@ function renderOverview(body, ev) {
       h("div", { class: "section-head" }, h("h2", null, "Guests by area"), h("p", null, "Different guests seen in each zone")),
       h("div", { class: "card table-wrap" }, h("table", { class: "data" },
         h("thead", null, h("tr", null, h("th", null, "Zone"), h("th", { class: "hide-narrow" }, "Role"), h("th", { class: "n" }, "Guests"), h("th", { class: "n" }, "Observations"))), zonesBody)),
-      h("div", { class: "section-head", style: "margin-top:var(--s4)" }, h("h2", null, "Live activity"), h("a", { class: "link", href: `${base}/activity` }, "All activity")),
+      h("div", { class: "section-head", style: "margin-top:var(--s5)" }, h("h2", null, isRunning(ev.slug) ? "Live activity" : "Recent activity"), h("a", { class: "link", href: `${base}/activity` }, "All activity")),
       h("div", { class: "card", style: "padding:4px var(--s4)" }, feed)),
     h("section", { class: "section" },
       h("div", { class: "section-head" }, h("h2", null, "Cameras"), h("a", { class: "link", href: `${base}/live` }, "Watch live")),
       h("div", { class: "card", style: "padding:4px var(--s4)" }, camList))));
 
   const peakLine = h("p", { class: "peak-line" }); const peak = h("div", { class: "chart" }); const over = h("div", { class: "chart" });
-  body.append(h("section", { class: "section" },
+  body.append(h("div", { class: "charts" }, h("section", { class: "section" },
     h("div", { class: "section-head" }, h("h2", null, "Peak arrival"), h("p", { id: "peak-note" }, "Confirmed entries, every 15 minutes")),
-    h("div", { class: "card", style: "padding:var(--s5)" }, peakLine, h("div", { id: "peak-chart" }, peak))),
+    h("div", { class: "card panel" }, peakLine, h("div", { id: "peak-chart" }, peak))),
     h("section", { class: "section" },
       h("div", { class: "section-head" }, h("h2", null, "Guests over time"), h("p", null, "Unique guests and people inside, per minute")),
-      h("div", { class: "card", style: "padding:var(--s5)" }, over)));
+      h("div", { class: "card panel" }, over))));
 
   let data = null;
   const draw = () => {
@@ -1157,11 +1177,13 @@ function renderOverview(body, ev) {
       camList.append(h("li", null, h("span", { class: "name" }, c.name), zoneBadge(c.zone), chip(st)));
     }
   };
+  let seen = new Set();
   const drawFeed = (items) => {
     feed.innerHTML = "";
     const list = items.filter((e) => GUEST_TYPES.has(e.type)).slice(0, 12);
     if (!list.length) feed.append(h("li", null, h("time", null, ""), h("span", { class: "what muted" }, isRunning(ev.slug) ? "New guests, recognised guests, photos, entries and exits appear here." : "No activity recorded for this event.")));
-    for (const e of list) feed.append(feedItem(e));
+    for (const e of list) feed.append(feedItem(e, ev.slug, seen.size > 0 && !seen.has(e.id ?? `${e.at}${e.type}`)));
+    seen = new Set(list.map((e) => e.id ?? `${e.at}${e.type}`));
   };
   let dbFeed = [];
   const load = async () => {
@@ -1169,7 +1191,7 @@ function renderOverview(body, ev) {
   };
   const loadCharts = async () => {
     try { const a = await api(`/api/analytics?event=${enc(ev.slug)}`); renderPeak(peak, peakLine, a.arrivals); } catch (e) { peak.textContent = e.message; }
-    try { lineChart(over, await api(`/api/history?event=${enc(ev.slug)}`)); } catch (e) { over.textContent = e.message; }
+    try { const pts = await api(`/api/history?event=${enc(ev.slug)}`); lineChart(over, pts); trendChart(trend, pts); } catch (e) { over.textContent = e.message; }
   };
   load(); loadCharts();
   api(`/api/events?event=${enc(ev.slug)}&limit=80`).then((d) => { dbFeed = d.events; drawFeed(isRunning(ev.slug) && S.feed.length ? S.feed.slice().reverse() : dbFeed); }).catch(() => drawFeed([]));
@@ -1183,13 +1205,13 @@ function renderOverview(body, ev) {
     });
   }
 }
-function feedItem(e) {
+function feedItem(e, slug = null, fresh = false) {
   const zone = e.camera_id ? camZone(e.camera_id) : "";
-  const who = e.person_id ? code(e.person_id) : "";
   const title = EVENT_LABELS[e.type] || e.type;
-  const detail = [who, zone && !e.type.startsWith("camera_") ? `at ${zone}` : e.camera_name || camName(e.camera_id)].filter(Boolean).join(" ");
-  return h("li", { class: `ev-${e.type}` }, h("time", { datetime: new Date(e.at * 1000).toISOString() }, fmtTimeS(e.at)),
-    h("span", { class: "what" }, h("b", null, title), detail ? " · " + detail : "", e.type === "match_uncertain" || e.type === "crossing_unresolved" ? h("small", null, "Not counted") : null));
+  const where = zone && !e.type.startsWith("camera_") ? `at ${zone}` : e.camera_name || (e.camera_id ? camName(e.camera_id) : "");
+  return h("li", { class: `ev-${e.type}${fresh ? " fresh" : ""}` }, h("time", { datetime: new Date(e.at * 1000).toISOString() }, fmtTimeS(e.at)),
+    h("span", { class: "what" }, h("b", null, title), e.person_id ? guestCode(e.person_id, slug, "sm") : null, where ? h("span", { class: "where" }, where) : null,
+      e.type === "match_uncertain" || e.type === "crossing_unresolved" ? h("small", null, "Not counted") : null));
 }
 
 /* charts: inline SVG, one series in ink, the peak in brass */
@@ -1253,6 +1275,24 @@ function lineChart(container, points) {
   add("text", { x: W - R + 8, y: Y(last.unique_guests || 0) + 4, "font-size": 12, fill: "var(--ink)" }, `Guests ${last.unique_guests}`);
   add("text", { x: W - R + 8, y: Y(last.inside || 0) + (Math.abs(Y(last.inside || 0) - Y(last.unique_guests || 0)) < 14 ? 18 : 4), "font-size": 12, fill: "var(--accent)" }, `Inside ${last.inside}`);
   container.append(svg);
+}
+
+/* The headline figure's recent history: unique guests per minute, one line. */
+function trendChart(container, points) {
+  container.innerHTML = "";
+  if (points.length < 2) { container.append(h("p", { class: "chart-note" }, "The line of arrivals appears here once the event has run for a few minutes.")); return; }
+  const W = Math.max(280, Math.min(900, container.clientWidth || 600)), H = 64, T = 8;
+  const xs = points.map((p) => new Date(p.t).getTime());
+  const maxY = Math.max(1, ...points.map((p) => p.unique_guests || 0));
+  const X = (t) => ((t - xs[0]) / Math.max(1, xs[xs.length - 1] - xs[0])) * W;
+  const Y = (v) => H - 18 - (v / maxY) * (H - 18 - T);
+  const line = points.map((p, i) => `${i ? "L" : "M"}${X(xs[i]).toFixed(1)},${Y(p.unique_guests || 0).toFixed(1)}`).join(" ");
+  const last = points[points.length - 1];
+  const [svg, add] = svgEl(W, H, `Unique guests from ${points[0].unique_guests || 0} at ${clock(points[0].t)} to ${last.unique_guests || 0} at ${clock(last.t)}`);
+  svg.setAttribute("preserveAspectRatio", "none");
+  add("path", { d: `${line} L${W},${H - 18} L0,${H - 18} Z`, fill: "var(--sky)", "fill-opacity": ".22", stroke: "none" });
+  add("path", { d: line, fill: "none", stroke: "var(--sky-ink)", "stroke-width": 2, "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke" });
+  container.append(svg, h("div", { class: "trend-axis" }, h("span", null, clock(points[0].t)), h("span", null, `${clock(last.t)} · ${fmtNum(last.unique_guests || 0)} guests`)));
 }
 
 /* ------------------------------------------------------------ live cameras */
@@ -1471,18 +1511,18 @@ function renderPeople(body, ev, r) {
 }
 function guestCard(ev, p) {
   return h("a", { class: "card guest", href: `#/e/${enc(ev.slug)}/people/${p.person_id}`, "aria-label": `Guest ${p.code}` },
-    h("div", { class: "photo" }, p.photo ? h("img", { src: p.photo, alt: "", loading: "lazy", width: 300, height: 400 }) : h("span", { class: "nophoto" }, "No clear photo yet")),
+    h("div", { class: "photo" }, p.photo ? h("img", { src: p.photo, alt: "", loading: "lazy", width: 300, height: 400 }) : h("span", { class: "nophoto" }, "No clear photo yet"),
+      h("span", { class: "gcode" }, p.code)),
     h("div", { class: "guest-body" },
-      h("div", { class: "guest-code" }, h("span", null, p.code), h("span", { class: "muted", style: "font-family:var(--sans);font-size:12px;font-weight:400" }, plural(p.photo_count, "photo"))),
       h("div", { class: "guest-meta" },
-        h("span", null, `${p.entered ? "Entered" : "First seen"} ${fmtTime(p.entry_at)}`),
-        h("span", null, `Last seen ${fmtTime(p.last_seen)}`)),
+        h("span", null, `${p.entered ? "Entered" : "First seen"} `, h("b", null, fmtTime(p.entry_at))),
+        h("span", null, `Last seen ${fmtTime(p.last_seen)} · ${plural(p.photo_count, "photo")}`)),
       h("div", { class: "zones" }, p.zones.map(zoneBadge))));
 }
 
 /* guest profile */
 async function renderProfile(body, ev, pid) {
-  const back = h("a", { class: "btn quiet small", href: `#/e/${enc(ev.slug)}/people`, style: "justify-self:start;margin-left:-10px" }, "← People");
+  const back = h("a", { class: "back-link", href: `#/e/${enc(ev.slug)}/people` }, icon("back"), "People");
   body.append(back);
   let p;
   try { p = await api(`/api/events/${enc(ev.slug)}/people/${pid}`); } catch (e) {
@@ -1506,7 +1546,7 @@ async function renderProfile(body, ev, pid) {
   body.append(h("section", { class: "profile-head" },
     h("div", { class: "photo" }, mainPhoto ? h("img", { src: mainPhoto.url, alt: `${p.code}, ${first.label.toLowerCase()}`, width: 300, height: 400 }) : h("span", { class: "nophoto" }, "No clear photo yet")),
     h("div", null,
-      h("div", { style: "display:flex;gap:var(--s3);align-items:center;flex-wrap:wrap" }, h("h2", { class: "profile-code" }, p.code), chip(p.status)),
+      h("div", { class: "profile-id" }, h("h2", { class: "profile-code" }, p.code), chip(p.status)),
       h("p", { class: "muted", style: "margin-top:4px" }, "Recognised by body appearance only. No face recognition, no name."),
       dl, actions)));
 
@@ -1563,8 +1603,8 @@ async function deleteProfile(ev, p) {
 
 /* review: uncertain matches, not counted until decided */
 async function renderReview(body, ev) {
-  body.append(h("a", { class: "btn quiet small", href: `#/e/${enc(ev.slug)}/people`, style: "justify-self:start;margin-left:-10px" }, "← People"),
-    h("div", null, h("h2", { style: "font-size:18px;font-weight:600" }, "Needs review"),
+  body.append(h("a", { class: "back-link", href: `#/e/${enc(ev.slug)}/people` }, icon("back"), "People"),
+    h("div", { class: "section-head", style: "display:block" }, h("h2", null, "Needs review"),
       h("p", { class: "muted", style: "margin-top:4px;max-width:70ch" }, "The system wasn’t sure whether these people were a guest it had already seen or a new guest, so they were not counted. Decide for each one; totals update within a few seconds.")));
   const list = h("div", { class: "review-list" }, skeletonRows(2)); body.append(list);
   let d;
@@ -1617,9 +1657,9 @@ function renderActivity(body, ev) {
   const matches = (e) => (!camSel.value || e.camera_id === camSel.value)
     && (typeSel.value === "*" || (typeSel.value ? e.type === typeSel.value : GUEST_TYPES.has(e.type)));
   const row = (e) => h("tr", { class: `ev-${e.type}` },
-    h("td", { class: "mono", style: "white-space:nowrap" }, fmtDateTime(e.at)),
-    h("td", null, h("b", { style: "font-weight:550" }, EVENT_LABELS[e.type] || e.type), h("div", { class: "muted", style: "font-size:12.5px" }, codes(e.message))),
-    h("td", { class: "mono" }, e.person_id ? h("a", { class: "link", href: `#/e/${enc(ev.slug)}/people/${e.person_id}` }, code(e.person_id)) : "–"),
+    h("td", { class: "mono muted", style: "white-space:nowrap" }, fmtDateTime(e.at)),
+    h("td", null, h("b", { style: "font-weight:560" }, EVENT_LABELS[e.type] || e.type), h("div", { class: "muted", style: "font-size:13px" }, codes(e.message))),
+    h("td", null, e.person_id ? guestCode(e.person_id, ev.slug, "sm") : h("span", { class: "muted" }, "–")),
     h("td", null, e.camera_id ? `${camName(e.camera_id)} · ${camZone(e.camera_id)}` : "–"));
   async function load(older = false) {
     const params = new URLSearchParams({ event: ev.slug, limit: "100" });

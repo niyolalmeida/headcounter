@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#F7F3EC">
+<meta name="theme-color" content="#F3EEE4">
 <title>Headcounter</title>
 <script>
 /* Apply the saved appearance before the first paint. Light is the default. */
@@ -30,13 +30,13 @@
 <a class="skip" href="#main">Skip to content</a>
 <div class="app" id="app">
   <header class="topbar">
-    <a class="brand" href="#/events" aria-label="Headcounter, all events"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3.3 2.8-5.2 5.5-5.2s4.9 1.9 5.5 5.2"/><circle cx="16.5" cy="9.2" r="2.5"/><path d="M15.6 14.4c2.6-.2 4.4 1.5 4.9 4.6"/></svg></span><span class="brand-text"><span class="brand-name">Headcounter</span><span class="brand-sub">Guest counting</span></span></a>
+    <a class="brand" href="#/events" aria-label="Headcounter, all events"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#A3CBEC"/><g fill="none" stroke="#1F2328" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="14.5" cy="13.5" r="3.6"/><path d="M8 26c.7-3.9 3.3-6.1 6.5-6.1s5.8 2.2 6.5 6.1"/><circle cx="23" cy="14.6" r="2.8"/><path d="M22.4 20.2c2.9-.1 4.9 1.8 5.6 5.3"/></g></svg></span><span class="brand-text"><span class="brand-name">Headcounter</span><span class="brand-sub">Guest counting</span></span></a>
     <button type="button" class="btn small" id="menu-open" aria-controls="side" aria-expanded="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>Menu</button>
   </header>
   <div class="scrim" id="scrim"></div>
   <aside class="side" id="side">
     <div class="brand-row">
-      <a class="brand" href="#/events" aria-label="Headcounter, all events"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3.3 2.8-5.2 5.5-5.2s4.9 1.9 5.5 5.2"/><circle cx="16.5" cy="9.2" r="2.5"/><path d="M15.6 14.4c2.6-.2 4.4 1.5 4.9 4.6"/></svg></span><span class="brand-text"><span class="brand-name">Headcounter</span><span class="brand-sub">Guest counting</span></span></a>
+      <a class="brand" href="#/events" aria-label="Headcounter, all events"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#A3CBEC"/><g fill="none" stroke="#1F2328" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="14.5" cy="13.5" r="3.6"/><path d="M8 26c.7-3.9 3.3-6.1 6.5-6.1s5.8 2.2 6.5 6.1"/><circle cx="23" cy="14.6" r="2.8"/><path d="M22.4 20.2c2.9-.1 4.9 1.8 5.6 5.3"/></g></svg></span><span class="brand-text"><span class="brand-name">Headcounter</span><span class="brand-sub">Guest counting</span></span></a>
       <button type="button" class="icon-btn only-narrow" id="menu-close" aria-label="Close menu"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <nav class="side-nav" id="nav" aria-label="Main"></nav>
@@ -53,15 +53,15 @@
   <div class="wizard-shell">
     <div class="wizard-top">
       <ol class="steps" aria-label="Progress">
-        <li id="wz-s1" aria-current="step"><span class="n">01</span><span class="label">Event Details</span></li>
+        <li id="wz-s1" aria-current="step"><span class="n">1</span><span class="label">Event Details</span></li>
         <li aria-hidden="true"><span class="bar" id="wz-bar"></span></li>
-        <li id="wz-s2"><span class="n">02</span><span class="label">Event Photo</span></li>
+        <li id="wz-s2"><span class="n">2</span><span class="label">Event Photo</span></li>
       </ol>
       <button type="button" class="icon-btn" id="wz-close" aria-label="Close (your details are kept)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <div class="wizard-body" id="wz-body">
       <form id="wz-form-1" class="wizard-step" novalidate>
-        <div class="wizard-head"><span class="overline">Step 1 of 2</span><h2 id="wz-title" tabindex="-1">Create New Event</h2>
+        <div class="wizard-head"><h2 id="wz-title" tabindex="-1">Create a new event</h2>
           <p>Name the event and set when it runs. It starts and ends by itself at these times, using the cameras from Camera Setup.</p></div>
         <div class="draft-note" id="wz-draft" hidden><span>You’re continuing an event you started creating.</span><button type="button" class="btn small quiet" id="wz-reset">Start over</button></div>
         <div class="fields">
@@ -83,7 +83,7 @@
         </div>
       </form>
       <form id="wz-form-2" class="wizard-step" novalidate hidden>
-        <div class="wizard-head"><span class="overline">Step 2 of 2 · Optional</span><h2 id="wz-title-2" tabindex="-1">Add an Event Photo</h2>
+        <div class="wizard-head"><h2 id="wz-title-2" tabindex="-1">Add an event photo <span class="optional">Optional</span></h2>
           <p>Add a photograph to personalise your event. This image will appear on your Events dashboard and make it easier to recognise and find the event later.</p></div>
         <label class="drop" id="wz-drop">
           <input type="file" id="wz-file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">

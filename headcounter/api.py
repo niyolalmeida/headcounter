@@ -258,7 +258,7 @@ def static_file(name: str, _: str = Depends(require_login)):
     return Response((STATIC / name).read_bytes(), media_type=allowed[name] + UTF8, headers=NO_CACHE)
 
 
-FONTS = {"geist.woff2", "geist-mono.woff2", "instrument-serif.woff2"}
+FONTS = {"geist.woff2", "geist-mono.woff2", "instrument-serif.woff2", "mona-sans.woff2"}
 
 
 @app.get("/static/fonts/{name}")
