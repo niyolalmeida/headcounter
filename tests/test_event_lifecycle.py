@@ -15,7 +15,7 @@ import pytest
 
 from headcounter import event_cover
 from headcounter import event_registry as reg
-from test_acceptance import URL, database, db_only, no_secret, web  # noqa: F401  (fixtures)
+from test_acceptance import BANQUET_CAMERAS, TEST_BANQUET, URL, database, db_only, no_secret, web  # noqa: F401  (fixtures)
 from test_event_workspace import run_guests, saved_cam
 from test_scheduling import KOLKATA, clean_schedules, schedule_body  # noqa: F401
 
@@ -60,7 +60,7 @@ def test_metadata_and_trailing_data_are_dropped():
 # ================================================================ cover photos (database)
 @db_only
 def test_create_event_then_upload_replace_and_remove_cover(web):
-    ev = web.post("/api/event-registry", json={"name": "acc cover", "host": "h"}).json()
+    ev = web.post("/api/event-registry", json={"name": "acc cover", "host": "h", "banquet_id": TEST_BANQUET}).json()
     assert ev["cover"] is None
     r = web.put(f"/api/events/{ev['slug']}/cover?x=30&y=70", content=image(".png"), headers={"Content-Type": "image/png"})
     assert r.status_code == 200, r.text
@@ -85,7 +85,7 @@ def test_create_event_then_upload_replace_and_remove_cover(web):
 
 @db_only
 def test_cover_uploads_are_validated(web, monkeypatch, tmp_path):
-    ev = web.post("/api/event-registry", json={"name": "acc cover bad", "host": "h"}).json()
+    ev = web.post("/api/event-registry", json={"name": "acc cover bad", "host": "h", "banquet_id": TEST_BANQUET}).json()
     url = f"/api/events/{ev['slug']}/cover"
     r = web.put(url, content=b"MZ\x90\x00 an exe renamed to photo.jpg", headers={"Content-Type": "image/jpeg"})
     assert r.status_code == 400 and "JPG, PNG or WEBP" in r.json()["detail"]
@@ -121,17 +121,17 @@ def test_create_scheduled_event_with_cover_in_one_flow(web, clean_schedules):
 def test_scheduled_events_get_enabled_cameras_and_keep_their_snapshot(web, clean_schedules):
     for n, role, zone in (("Main Entrance", "entry", "Entry"), ("Main Hall", "monitoring", "Hall"),
                           ("Buffet", "monitoring", "Buffet"), ("Exit", "exit", "Exit")):
-        assert web.post("/api/camera-setup", json=saved_cam(n, role, zone)).status_code == 201
-    web.post("/api/camera-setup", json=saved_cam("Car Park", zone="Parking", enabled=False))
+        assert web.post(BANQUET_CAMERAS, json=saved_cam(n, role, zone)).status_code == 201
+    web.post(BANQUET_CAMERAS, json=saved_cam("Car Park", zone="Parking", enabled=False))
     now = datetime.now(KOLKATA)
     a = web.post("/api/event-registry", json=schedule_body(now + timedelta(days=20), now + timedelta(days=20, hours=2))).json()
     b = web.post("/api/event-registry", json=schedule_body(now + timedelta(days=21), now + timedelta(days=21, hours=2))).json()
     assert a["cameras"] == b["cameras"] == 4  # configured once, reused
     # Change and delete permanent cameras afterwards.
-    hall = next(c for c in web.get("/api/camera-setup").json()["cameras"] if c["name"] == "Main Hall")
-    web.put(f"/api/camera-setup/{hall['id']}", json={"name": "Hall (new)"})
-    buffet = next(c for c in web.get("/api/camera-setup").json()["cameras"] if c["name"] == "Buffet")
-    assert web.delete(f"/api/camera-setup/{buffet['id']}").status_code in (200, 204)
+    hall = next(c for c in web.get(BANQUET_CAMERAS).json()["cameras"] if c["name"] == "Main Hall")
+    web.put(f"{BANQUET_CAMERAS}/{hall['id']}", json={"name": "Hall (new)"})
+    buffet = next(c for c in web.get(BANQUET_CAMERAS).json()["cameras"] if c["name"] == "Buffet")
+    assert web.delete(f"{BANQUET_CAMERAS}/{buffet['id']}").status_code in (200, 204)
     for ev in (a, b):
         cams = web.get(f"/api/cameras?event={ev['slug']}")
         no_secret(cams)
@@ -155,9 +155,9 @@ def eid_of(db, slug):
 
 @pytest.fixture
 def two_events(web, database, tmp_path):
-    web.post("/api/camera-setup", json=saved_cam("Main Entrance", "entry", "Entry"))
-    a = web.post("/api/event-registry", json={"name": "acc Delete A", "host": "h"}).json()
-    b = web.post("/api/event-registry", json={"name": "acc Delete B", "host": "h"}).json()
+    web.post(BANQUET_CAMERAS, json=saved_cam("Main Entrance", "entry", "Entry"))
+    a = web.post("/api/event-registry", json={"name": "acc Delete A", "host": "h", "banquet_id": TEST_BANQUET}).json()
+    b = web.post("/api/event-registry", json={"name": "acc Delete B", "host": "h", "banquet_id": TEST_BANQUET}).json()
     run_guests(web, database, a["slug"], (200, 90), tmp_path)
     run_guests(web, database, b["slug"], (150,), tmp_path)
     for ev in (a, b):
@@ -172,7 +172,7 @@ def test_delete_completed_event_removes_everything_it_owns(web, database, two_ev
     before_b = counts_for(database, eb)
     assert counts_for(database, ea)["persons"] == 2 and before_b["persons"] == 1 and counts_for(database, ea)["photos"] > 0
     b_files = sorted(p.relative_to(web.events_root) for p in (web.events_root / b["slug"]).rglob("*") if p.is_file())
-    setup = lambda: [{k: v for k, v in c.items() if k != "events"} for c in web.get("/api/camera-setup").json()["cameras"]]  # noqa: E731
+    setup = lambda: [{k: v for k, v in c.items() if k != "events"} for c in web.get(BANQUET_CAMERAS).json()["cameras"]]  # noqa: E731
     setup_before = setup()
     assert web.request("DELETE", f"/api/event-registry/{a['slug']}", json={"confirm": "wrong name"}).status_code == 400
     assert eid_of(database, a["slug"]) == ea  # nothing removed without the right name
@@ -223,7 +223,7 @@ def test_delete_live_event_stops_it_first_and_waits_for_the_processor(web, datab
 
 @db_only
 def test_deleting_event_cannot_be_started_or_scheduled(web, database):
-    ev = web.post("/api/event-registry", json={"name": "acc mid delete", "host": "h"}).json()
+    ev = web.post("/api/event-registry", json={"name": "acc mid delete", "host": "h", "banquet_id": TEST_BANQUET}).json()
     database.execute("UPDATE events SET deleting_at = now() WHERE slug = %s", (ev["slug"],))
     assert web.post(f"/api/event-registry/{ev['slug']}/start").status_code == 404
     assert ev["slug"] not in {e["slug"] for e in web.get("/api/event-registry").json()["events"]}

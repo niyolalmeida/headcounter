@@ -11,6 +11,13 @@ snapshot: the processor only ever reads them, so
 * an event can override one of its cameras (a different line, a different
   zone name) without changing the permanent setup.
 
+Every permanent camera belongs to one banquet (``banquet_id``); creating an
+event copies the enabled cameras of the event's banquet only. Cameras made
+before banquets existed have ``banquet_id = NULL`` ("not in a banquet yet")
+until the host moves them into one; events created without a banquet (old
+clients, scripts) still copy those. A camera link (the physical stream, see
+`source_key`) can belong to one banquet only.
+
 Camera links (with passwords) stay in PostgreSQL on this computer and are
 never returned to the browser: every response uses `public_view`, which masks
 the password as ****.
@@ -23,7 +30,7 @@ import logging
 import threading
 from dataclasses import asdict
 
-from .camera_manager import MASK, CameraManager, merge_source, slugify, validate_source
+from .camera_manager import MASK, CameraManager, merge_source, slugify, source_key, validate_source
 from .config import CameraConfig
 
 log = logging.getLogger(__name__)
@@ -39,26 +46,63 @@ def _cam(r) -> CameraConfig:
     return CameraConfig(**d)
 
 
-class SavedCameraManager:
-    """Add, edit, remove and test the permanent cameras (table saved_cameras)."""
+_WRITE_LOCK = threading.Lock()  # one camera write at a time (ids and links are checked across banquets)
 
-    def __init__(self, db):
+
+class SavedCameraManager:
+    """Add, edit, remove and test the permanent cameras of one banquet
+    (table saved_cameras). banquet_id=None works on the cameras that are not
+    in a banquet yet (the old venue-wide Camera Setup)."""
+
+    def __init__(self, db, banquet_id: int | None = None):
         self.db = db
-        self._lock = threading.Lock()
+        self.banquet_id = banquet_id
+        self._lock = _WRITE_LOCK
+
+    def _scope(self) -> tuple[str, list]:
+        if self.banquet_id is None:
+            return "banquet_id IS NULL", []
+        return "banquet_id = %s", [self.banquet_id]
 
     # -- reading ---------------------------------------------------------------------
     def load(self) -> list[CameraConfig]:
-        rows = self.db.execute(f"SELECT {', '.join(COLS)} FROM saved_cameras ORDER BY position, created_at, id", fetch="all")
+        where, params = self._scope()
+        rows = self.db.execute(f"SELECT {', '.join(COLS)} FROM saved_cameras WHERE {where} ORDER BY position, created_at, id",
+                               params, fetch="all")
         return [_cam(r) for r in rows or []]
 
     def get(self, cam_id: str) -> CameraConfig | None:
-        r = self.db.execute(f"SELECT {', '.join(COLS)} FROM saved_cameras WHERE id = %s", (cam_id,), fetch="one")
+        where, params = self._scope()
+        r = self.db.execute(f"SELECT {', '.join(COLS)} FROM saved_cameras WHERE id = %s AND {where}",
+                            [cam_id, *params], fetch="one")
         return _cam(r) if r else None
 
     def test_results(self) -> dict[str, dict]:
+        where, params = self._scope()
         rows = self.db.execute(
-            "SELECT id, last_test_ok, extract(epoch from last_test_at), last_test_error FROM saved_cameras", fetch="all")
+            f"SELECT id, last_test_ok, extract(epoch from last_test_at), last_test_error FROM saved_cameras WHERE {where}",
+            params, fetch="all")
         return {r[0]: {"ok": r[1], "at": float(r[2]) if r[2] is not None else None, "error": r[3] or ""} for r in rows or []}
+
+    def check_link_free(self, source: str, cam_id: str | None = None) -> None:
+        """A physical camera belongs to one banquet only (and appears once)."""
+        key = source_key(source)
+        rows = self.db.execute(
+            """SELECT s.id, s.name, s.source, b.name FROM saved_cameras s LEFT JOIN banquets b ON b.id = s.banquet_id
+               WHERE s.id IS DISTINCT FROM %s""", (cam_id,), fetch="all") or []
+        for other_id, other_name, other_source, banquet in rows:
+            if source_key(other_source) == key:
+                where = f"banquet “{banquet}”" if banquet else "the cameras not in a banquet yet"
+                raise ValueError(f"this camera link is already used by “{other_name or other_id}” in {where}. "
+                                 "A camera can belong to one banquet only.")
+
+    def _new_id(self, name: str) -> str:
+        taken = {r[0] for r in self.db.execute("SELECT id FROM saved_cameras", fetch="all") or []}
+        base = slugify(name)
+        cam_id, n = base, 2
+        while cam_id in taken:
+            cam_id, n = f"{base}-{n}", n + 1
+        return cam_id
 
     def usage(self) -> dict[str, list[dict]]:
         """Which events use each permanent camera (by their copied rows)."""
@@ -95,20 +139,19 @@ class SavedCameraManager:
             if MASK in (data.get("source") or ""):
                 raise ValueError("enter the full camera link including the password")
             data["source"] = validate_source(data.get("source", ""))
-            base = slugify(data["name"])
-            cam_id, n = base, 2
-            while any(c.id == cam_id for c in cams):
-                cam_id, n = f"{base}-{n}", n + 1
-            data["id"] = cam_id
+            self.check_link_free(data["source"])
+            data["id"] = self._new_id(data["name"])
             data.pop("loop", None)
             data.pop("realtime", None)
             cam = CameraManager._build(data)
+            where, params = self._scope()
             self.db.execute(
-                f"""INSERT INTO saved_cameras ({', '.join(COLS)}, position)
-                    VALUES (%s, {', '.join(['%s'] * (len(COLS) - 1))},
-                            (SELECT coalesce(max(position), 0) + 1 FROM saved_cameras))""",
-                [cam.id, *self._values(cam)])
-            log.info("camera setup: added %s (%s)", cam.id, cam.role)
+                f"""INSERT INTO saved_cameras ({', '.join(COLS)}, banquet_id, position)
+                    VALUES (%s, {', '.join(['%s'] * (len(COLS) - 1))}, %s,
+                            (SELECT coalesce(max(position), 0) + 1 FROM saved_cameras WHERE {where}))""",
+                [cam.id, *self._values(cam), self.banquet_id, *params])
+            log.info("camera setup: added %s (%s) to %s", cam.id, cam.role,
+                     f"banquet {self.banquet_id}" if self.banquet_id else "no banquet")
             return cam
 
     def update(self, cam_id: str, data: dict) -> CameraConfig:
@@ -125,18 +168,22 @@ class SavedCameraManager:
                 merged["location"] = " ".join(str(data.get("location") or "").split())[:60]
             if "source" in data:
                 merged["source"] = validate_source(merge_source(data["source"], old.source))
+                self.check_link_free(merged["source"], cam_id)
             cam = CameraManager._build(merged)
+            where, params = self._scope()
             self.db.execute(
-                """UPDATE saved_cameras SET name = %s, role = %s, source = %s, location = %s, line = %s, in_side = %s,
+                f"""UPDATE saved_cameras SET name = %s, role = %s, source = %s, location = %s, line = %s, in_side = %s,
                        zones = %s, enabled = %s, detection = %s, detection_fps = %s, updated_at = now()
-                   WHERE id = %s""",
-                [*self._values(cam), cam_id])
+                   WHERE id = %s AND {where}""",
+                [*self._values(cam), cam_id, *params])
             log.info("camera setup: updated %s (existing events keep their own copy)", cam_id)
             return cam
 
     def remove(self, cam_id: str) -> None:
         with self._lock:
-            row = self.db.execute("DELETE FROM saved_cameras WHERE id = %s RETURNING id", (cam_id,), fetch="one")
+            where, params = self._scope()
+            row = self.db.execute(f"DELETE FROM saved_cameras WHERE id = %s AND {where} RETURNING id",
+                                  [cam_id, *params], fetch="one")
             if row is None:
                 raise KeyError(cam_id)
             log.info("camera setup: removed %s (events that used it keep their own copy)", cam_id)
@@ -147,11 +194,34 @@ class SavedCameraManager:
             (bool(ok), (error or "")[:300], cam_id))
 
     def reorder(self, ids: list[str]) -> None:
+        where, params = self._scope()
         with self.db._lock:
             with self.db.transaction():
                 with self.db._conn.cursor() as cur:
                     for pos, cam_id in enumerate(ids, start=1):
-                        cur.execute("UPDATE saved_cameras SET position = %s WHERE id = %s", (pos, cam_id))
+                        cur.execute(f"UPDATE saved_cameras SET position = %s WHERE id = %s AND {where}",
+                                    [pos, cam_id, *params])
+
+    def move_to(self, cam_ids: list[str], banquet_id: int) -> list[str]:
+        """Move cameras of this scope into a banquet (used for the cameras of
+        the old Camera Setup). Their names must be free in the banquet."""
+        with self._lock:
+            target = SavedCameraManager(self.db, banquet_id).load()
+            names = {(c.name or c.id).lower() for c in target}
+            moved = []
+            for cam in self.load():
+                if cam.id not in cam_ids:
+                    continue
+                if (cam.name or cam.id).lower() in names:
+                    raise ValueError(f"the banquet already has a camera called “{cam.name}”; rename one first")
+                where, params = self._scope()
+                self.db.execute(
+                    f"""UPDATE saved_cameras SET banquet_id = %s, updated_at = now(),
+                           position = (SELECT coalesce(max(position), 0) + 1 FROM saved_cameras WHERE banquet_id = %s)
+                        WHERE id = %s AND {where}""", [banquet_id, banquet_id, cam.id, *params])
+                names.add((cam.name or cam.id).lower())
+                moved.append(cam.id)
+            return moved
 
 
 def seed_from_latest_event(db) -> int:
@@ -162,6 +232,7 @@ def seed_from_latest_event(db) -> int:
     if done:
         return 0
     have = db.execute("SELECT count(*) FROM saved_cameras", fetch="one")[0]
+    have += db.execute("SELECT count(*) FROM banquets", fetch="one")[0]  # banquets hold the cameras now
     n = 0
     if not have:
         ev = db.execute(
@@ -188,12 +259,14 @@ def seed_from_latest_event(db) -> int:
 
 
 def copy_into_event(db, event_id: int, only: list[str] | None = None, cur=None) -> list[str]:
-    """Copy enabled permanent cameras into an event as its own camera rows (the
-    event's snapshot). Cameras the event already has (same id) are skipped, so
-    nothing an event changed is overwritten. Returns the ids copied."""
+    """Copy enabled permanent cameras of the event's banquet into the event as
+    its own camera rows (the event's snapshot). An event without a banquet
+    gets the cameras that are not in a banquet (the old Camera Setup).
+    Cameras the event already has (same id) are skipped, so nothing an event
+    changed is overwritten. Returns the ids copied."""
     def run(c):
-        params: list = []
-        where = "s.enabled"
+        params: list = [event_id]
+        where = "s.enabled AND s.banquet_id IS NOT DISTINCT FROM (SELECT banquet_id FROM events WHERE id = %s)"
         if only is not None:
             where += " AND s.id = ANY(%s)"
             params.append(list(only))

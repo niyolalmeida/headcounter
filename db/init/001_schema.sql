@@ -208,8 +208,9 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 -- Events, website camera setup and GUEST_001 IDs (safe to run again).
 -- ---------------------------------------------------------------------------
 
--- Events are created on the website (name + host). Only one event runs at a
--- time: the camera processor follows the running event.
+-- Events are created on the website (name + host). Several events can run at
+-- the same time (one per banquet hall): the camera processor follows every
+-- running event (see "Banquets" at the end).
 ALTER TABLE events ADD COLUMN IF NOT EXISTS host TEXT NOT NULL DEFAULT '';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'stopped';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
@@ -222,7 +223,6 @@ DO $$ BEGIN
   ALTER TABLE events ADD CONSTRAINT events_status_check CHECK (status IN ('setup', 'running', 'stopped'));
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS events_request_id_key ON events (request_id) WHERE request_id IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS events_one_running ON events ((status)) WHERE status = 'running';
 
 -- Cameras are stored per event, with their link (passwords stay on this
 -- computer and are never returned to the browser), role and entry line.
@@ -414,3 +414,42 @@ CREATE TABLE IF NOT EXISTS event_deletions (
     error        TEXT NOT NULL DEFAULT '',
     finished_at  TIMESTAMPTZ
 );
+
+
+-- ---------------------------------------------------------------------------
+-- Banquets and simultaneous events (safe to run again; only adds a table,
+-- columns and indexes, and drops the old "one running event" index).
+-- ---------------------------------------------------------------------------
+
+-- A banquet hall of the venue with its own permanently assigned cameras.
+-- slug is the permanent Banquet ID. A banquet used by any event is never
+-- removed: "delete" marks it deleted (hidden) so old events keep its name.
+CREATE TABLE IF NOT EXISTS banquets (
+    id          SERIAL PRIMARY KEY,
+    slug        TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive', 'deleted')),
+    request_id  TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at  TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS banquets_name_key ON banquets (lower(name)) WHERE status <> 'deleted';
+CREATE UNIQUE INDEX IF NOT EXISTS banquets_request_id_key ON banquets (request_id) WHERE request_id IS NOT NULL;
+
+-- Each permanent camera belongs to one banquet. NULL = a camera from the old
+-- venue-wide Camera Setup that hasn't been moved into a banquet yet (never
+-- guessed: the host moves it on the Banquet Setup page).
+ALTER TABLE saved_cameras ADD COLUMN IF NOT EXISTS banquet_id INTEGER REFERENCES banquets(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS saved_cameras_banquet_idx ON saved_cameras (banquet_id, position);
+
+-- The banquet an event takes place in. NULL for events created before
+-- banquets existed (shown as "No banquet"; their cameras are unchanged).
+ALTER TABLE events ADD COLUMN IF NOT EXISTS banquet_id INTEGER REFERENCES banquets(id) ON DELETE RESTRICT;
+CREATE INDEX IF NOT EXISTS events_banquet_idx ON events (banquet_id);
+
+-- Several events may run at once now. Two events can never use the same
+-- physical camera at the same time: that is checked when an event starts
+-- (event_registry.camera_conflicts), not by an index.
+DROP INDEX IF EXISTS events_one_running;
+CREATE INDEX IF NOT EXISTS events_running_idx ON events (status) WHERE status = 'running';

@@ -25,7 +25,8 @@ from headcounter.photos import BestShotKeeper, PhotoCapture
 from headcounter.pipeline import DryRunStore
 from headcounter.storage import EventStorage, display_code, write_bytes_new
 from test_acceptance import (  # noqa: F401  (fixtures and helpers, no tests)
-    LINK, SECRET, URL, Look, database, db_only, frame_with, new_event, no_secret, processor, stand, walk, web,
+    BANQUET_CAMERAS, LINK, SECRET, URL, Look, database, db_only, frame_with, new_event, no_secret, processor, stand,
+    walk, web,
 )
 
 ENTRY = CameraConfig(id="entrance", name="Main Entrance", location="Entry", source="a.mp4", role="entry",
@@ -200,7 +201,9 @@ def test_photo_work_is_off_the_tracking_thread(tmp_path):
 
 
 # ======================================================= Camera Setup (database)
-def saved_cam(name, role="monitoring", zone="", enabled=True, link=LINK):
+def saved_cam(name, role="monitoring", zone="", enabled=True, link=None):
+    # A physical camera (link) can be set up only once, so each gets its own stream.
+    link = link or f"{LINK}/{name.lower().replace(' ', '-') or 'x'}"
     d = {"name": name, "location": zone, "source": link, "role": role, "enabled": enabled}
     if role in ("entry", "exit"):
         d["line"] = [[0.1, 0.6], [0.9, 0.6]]
@@ -210,13 +213,13 @@ def saved_cam(name, role="monitoring", zone="", enabled=True, link=LINK):
 @db_only
 def test_camera_setup_is_reused_by_every_new_event(web):
     """Camera configuration tests 1-7 and 9."""
-    made = [web.post("/api/camera-setup", json=saved_cam(n, r, z)) for n, r, z in (
+    made = [web.post(BANQUET_CAMERAS, json=saved_cam(n, r, z)) for n, r, z in (
         ("Main Entrance", "entry", "Entry"), ("Hall Camera", "monitoring", "Hall"),
         ("Buffet Camera", "monitoring", "Buffet"), ("Exit Camera", "exit", "Exit"))]
     assert all(r.status_code == 201 for r in made), [r.text for r in made]
-    off = web.post("/api/camera-setup", json=saved_cam("Car Park", zone="Parking", enabled=False))
+    off = web.post(BANQUET_CAMERAS, json=saved_cam("Car Park", zone="Parking", enabled=False))
     assert off.status_code == 201
-    listed = web.get("/api/camera-setup")
+    listed = web.get(BANQUET_CAMERAS)
     no_secret(listed, *made)
     assert len(listed.json()["cameras"]) == 5
     a = new_event(web, name="acc Event A")
@@ -232,22 +235,22 @@ def test_camera_setup_is_reused_by_every_new_event(web):
 @db_only
 def test_editing_or_removing_a_permanent_camera_leaves_events_alone(web):
     """Camera configuration test 8: existing event snapshots stay as they were."""
-    web.post("/api/camera-setup", json=saved_cam("Hall Camera", zone="Hall"))
+    web.post(BANQUET_CAMERAS, json=saved_cam("Hall Camera", zone="Hall"))
     ev = new_event(web, name="acc Snapshot")
-    web.put("/api/camera-setup/hall-camera", json={"name": "Hall East", "location": "Ballroom"})
+    web.put(f"{BANQUET_CAMERAS}/hall-camera", json={"name": "Hall East", "location": "Ballroom"})
     cams = web.get(f"/api/cameras?event={ev['slug']}").json()["cameras"]
     assert [(c["name"], c["location"]) for c in cams] == [("Hall Camera", "Hall")]
-    web.delete("/api/camera-setup/hall-camera")
+    web.delete(f"{BANQUET_CAMERAS}/hall-camera")
     assert [c["name"] for c in web.get(f"/api/cameras?event={ev['slug']}").json()["cameras"]] == ["Hall Camera"]
 
 
 @db_only
 def test_event_can_override_a_camera_and_reset_it(web):
-    web.post("/api/camera-setup", json=saved_cam("Hall Camera", zone="Hall"))
+    web.post(BANQUET_CAMERAS, json=saved_cam("Hall Camera", zone="Hall"))
     ev = new_event(web, name="acc Override")
     r = web.put(f"/api/cameras/hall-camera?event={ev['slug']}", json={"location": "Dance floor"})
     assert r.status_code == 200
-    assert web.get("/api/camera-setup").json()["cameras"][0]["location"] == "Hall"  # permanent setup unchanged
+    assert web.get(BANQUET_CAMERAS).json()["cameras"][0]["location"] == "Hall"  # permanent setup unchanged
     assert web.post(f"/api/event-registry/{ev['slug']}/cameras/hall-camera/reset").status_code == 200
     assert web.get(f"/api/cameras?event={ev['slug']}").json()["cameras"][0]["location"] == "Hall"
 

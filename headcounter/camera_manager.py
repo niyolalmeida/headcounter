@@ -64,6 +64,29 @@ def merge_source(new: str, old: str) -> str:
     return urlunsplit((new_parts.scheme, f"{user}:{old_pw}@{host}", new_parts.path, new_parts.query, new_parts.fragment))
 
 
+def source_key(source: str) -> str:
+    """The physical stream a link points to, without user name or password:
+    rtsp://admin:x@192.168.1.64/stream1 and rtsp://viewer:y@192.168.1.64:554/stream1
+    are the same camera. Used to stop two banquets (or two live events)
+    claiming the same camera. Video files compare by their full path."""
+    s = (source or "").strip()
+    try:
+        parts = urlsplit(s)
+    except ValueError:
+        return s
+    scheme = parts.scheme.lower()
+    if scheme in ("rtsp", "rtsps", "http", "https") and parts.hostname:
+        default = {"rtsp": 554, "rtsps": 322, "http": 80, "https": 443}[scheme]
+        try:
+            port = parts.port or default
+        except ValueError:
+            port = default
+        group = "rtsp" if scheme.startswith("rtsp") else "http"
+        path = parts.path.rstrip("/") or "/"
+        return f"{group}://{parts.hostname.lower()}:{port}{path}" + (f"?{parts.query}" if parts.query else "")
+    return os.path.normcase(os.path.abspath(s)) if s else ""
+
+
 def slugify(name: str) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return s or "camera"

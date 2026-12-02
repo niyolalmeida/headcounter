@@ -1,9 +1,11 @@
 """Events (weddings/functions) created on the website.
 
 Each event has a permanent Event ID (e.g. ``sharma-wedding-3f9a``), a name
-and a host, its own cameras and its own People folders. One event runs at a
-time: the camera processor follows the running event, so starting another
-event on the website switches the cameras over without a restart.
+and a host, the banquet it takes place in, its own cameras (a snapshot of
+the banquet's cameras) and its own People folders. Several events can run at
+the same time, one per set of cameras: the camera processor runs one
+independent session for every running event. Two running events can never
+use the same physical camera (`camera_conflicts`).
 """
 
 from __future__ import annotations
@@ -79,6 +81,8 @@ def _row(r) -> dict:
         "auto_end": bool(r[26]),
         "run_started_at": float(r[27]) if r[27] is not None else None,
         "last_checkpoint": float(r[28]) if r[28] is not None else None,
+        "banquet": {"banquet_id": r[29], "name": r[30], "deleted": r[31] == "deleted"} if r[29] else None,
+        "banquet_id": r[29], "banquet_name": r[30],
     }
 
 
@@ -93,8 +97,9 @@ SELECT = """SELECT e.slug, e.name, e.host, e.status, e.created_at,
                    e.event_type, e.event_type_other, extract(epoch from e.starts_at), extract(epoch from e.ends_at),
                    e.timezone, e.phase, e.phase_note, e.cover_file, e.cover_pos_x, e.cover_pos_y, e.cover_version,
                    e.auto_end, extract(epoch from e.run_started_at),
-                   (SELECT extract(epoch from max(k.at)) FROM counts k WHERE k.event_id = e.id)
-            FROM events e"""
+                   (SELECT extract(epoch from max(k.at)) FROM counts k WHERE k.event_id = e.id),
+                   b.slug, b.name, b.status
+            FROM events e LEFT JOIN banquets b ON b.id = e.banquet_id"""
 VISIBLE = " e.deleting_at IS NULL"
 
 
@@ -120,14 +125,18 @@ def _schedule_from(data: dict | None, tz_name: str):
     return clean_schedule(data, venue_tz(tz_name))
 
 
-def check_overlap(db, starts, ends, exclude_slug: str | None = None) -> None:
-    """One set of cameras: two events can't be scheduled at the same time."""
+def check_overlap(db, starts, ends, exclude_slug: str | None = None, banquet_id: int | None = None) -> None:
+    """One banquet, one set of cameras: two events in the same banquet can't
+    be scheduled at the same time. Events in different banquets can overlap
+    freely (they run simultaneously). Events without a banquet (created
+    before banquets existed) are checked against each other, as before."""
     row = db.execute(
         """SELECT name, extract(epoch from starts_at), extract(epoch from ends_at), timezone FROM events
            WHERE deleting_at IS NULL AND starts_at IS NOT NULL AND ends_at IS NOT NULL
              AND (status = 'running' OR phase IN ('scheduled', 'starting', 'live', 'error'))
              AND starts_at < %s AND ends_at > %s AND slug IS DISTINCT FROM %s
-           ORDER BY starts_at LIMIT 1""", (ends, starts, exclude_slug), fetch="one")
+             AND banquet_id IS NOT DISTINCT FROM %s
+           ORDER BY starts_at LIMIT 1""", (ends, starts, exclude_slug, banquet_id), fetch="one")
     if row:
         from datetime import datetime
 
@@ -135,17 +144,20 @@ def check_overlap(db, starts, ends, exclude_slug: str | None = None) -> None:
 
         tz = venue_tz(row[3])
         a, b = datetime.fromtimestamp(float(row[1]), tz), datetime.fromtimestamp(float(row[2]), tz)
-        raise ValueError(f"This overlaps “{row[0]}” ({a:%d %b %Y, %H:%M} to {b:%d %b %Y, %H:%M}). "
-                         "Only one event can run at a time because events share the venue cameras.")
+        raise ValueError(f"This overlaps “{row[0]}” ({a:%d %b %Y, %H:%M} to {b:%d %b %Y, %H:%M}) in the same banquet. "
+                         "Events in one banquet share its cameras, so they can’t run at the same time. "
+                         "Events in different banquets can.")
 
 
 def create_event(db, name, host, request_id: str | None, events_root: str | Path, event_date=None,
                  use_saved_cameras: bool = True, event_type=None, event_type_other=None, schedule: dict | None = None,
-                 timezone_name: str | None = None) -> dict:
+                 timezone_name: str | None = None, banquet: str | None = None, require_banquet: bool = False) -> dict:
     """Create an event, or return the one this request already created (a
     double click or a retried request never makes two events). The enabled
-    cameras from Camera Setup are copied into the new event in the same
-    transaction, so the host never types the camera links again.
+    cameras of the chosen banquet (its Banquet ID in `banquet`) are copied
+    into the new event in the same transaction, so the host never types the
+    camera links again. Without a banquet (scripts, older clients) the
+    cameras that are not in a banquet are copied, as before banquets.
 
     With a schedule (start/end date and time in the venue time zone) the
     event is created as *scheduled* and starts and ends by itself."""
@@ -159,6 +171,15 @@ def create_event(db, name, host, request_id: str | None, events_root: str | Path
     except Exception as exc:  # noqa: BLE001 - never block creating an event
         log.warning("camera setup not prepared: %s", exc)
     name, host = _clean(name, "Event name"), _clean(host, "Event host")
+    from .banquets import banquet_db_id
+
+    banquet_id = None
+    if banquet not in (None, ""):
+        banquet_id = banquet_db_id(db, banquet, active_only=True)
+        if banquet_id is None:
+            raise ValueError("Choose an active banquet from the list (open Banquet Setup to add one)")
+    elif require_banquet:
+        raise ValueError("Choose the banquet where the event takes place")
     tz_name = valid_tz_name(timezone_name)
     kind, kind_other = clean_event_type(event_type, event_type_other) if event_type not in (None, "") else (None, None)
     window = _schedule_from(schedule, tz_name)
@@ -173,7 +194,7 @@ def create_event(db, name, host, request_id: str | None, events_root: str | Path
         if existing:
             return _row(existing)
     if window:
-        check_overlap(db, window[0], window[1])
+        check_overlap(db, window[0], window[1], banquet_id=banquet_id)
     phase = "scheduled" if window else "draft"
     for _ in range(5):
         slug = f"{_slug(name)}-{secrets.token_hex(2)}"
@@ -182,17 +203,18 @@ def create_event(db, name, host, request_id: str | None, events_root: str | Path
                 with db._conn.cursor() as cur:
                     cur.execute(
                         """INSERT INTO events (slug, name, host, status, request_id, event_date, event_type, event_type_other,
-                                               starts_at, ends_at, timezone, phase, phase_changed_at)
-                           VALUES (%s, %s, %s, 'setup', %s, %s, %s, %s, %s, %s, %s, %s, now())
+                                               starts_at, ends_at, timezone, phase, phase_changed_at, banquet_id)
+                           VALUES (%s, %s, %s, 'setup', %s, %s, %s, %s, %s, %s, %s, %s, now(), %s)
                            ON CONFLICT DO NOTHING RETURNING id""",
                         (slug, name, host, request_id, day, kind, kind_other,
-                         window[0] if window else None, window[1] if window else None, tz_name, phase),
+                         window[0] if window else None, window[1] if window else None, tz_name, phase, banquet_id),
                     )
                     row = cur.fetchone()
                     if row and use_saved_cameras:
                         copied = copy_into_event(db, row[0], cur=cur)
                         if copied:
-                            log.info("event %s uses %d cameras from Camera Setup: %s", slug, len(copied), ", ".join(copied))
+                            log.info("event %s uses %d cameras from %s: %s", slug, len(copied),
+                                     f"banquet {banquet}" if banquet_id else "Camera Setup", ", ".join(copied))
                     if row and window:
                         from .event_schedule import log_transition
 
@@ -271,7 +293,8 @@ def update_event(db, slug: str, name=None, host=None, **extra) -> dict | None:
                 raise ValueError("The end time has already passed. Choose an end date and time in the future.")
             new_phase = "scheduled"
         if phase not in ("completed", "ending"):
-            check_overlap(db, window[0], window[1], exclude_slug=slug)
+            check_overlap(db, window[0], window[1], exclude_slug=slug,
+                          banquet_id=db.execute("SELECT banquet_id FROM events WHERE slug = %s", (slug,), fetch="one")[0])
         day = window[0].date()
     with db._lock:
         with db.transaction():
@@ -294,8 +317,55 @@ def update_event(db, slug: str, name=None, host=None, **extra) -> dict | None:
     return get_event(db, slug)
 
 
-def start_event(db, slug: str, actor: str = "host") -> dict | None:
-    """Make this the running event (any other running event is stopped).
+class CameraConflict(Exception):
+    """Starting the event would make two running events use one camera."""
+
+    def __init__(self, message: str, conflicts: list[dict]):
+        super().__init__(message)
+        self.conflicts = conflicts
+
+
+def camera_conflicts(cur, event_id: int) -> list[dict]:
+    """The running events (other than this one) that use one of this event's
+    enabled cameras: the same permanent camera, or the same camera link
+    (user name and password ignored). Run inside the starting transaction."""
+    from .camera_manager import source_key
+
+    cur.execute("SELECT id, name, source, library_id FROM cameras WHERE event_id = %s AND enabled", (event_id,))
+    mine = cur.fetchall()
+    if not mine:
+        return []
+    cur.execute("""SELECT e.id, e.slug, e.name, c.name, c.source, c.library_id FROM cameras c JOIN events e ON e.id = c.event_id
+                   WHERE e.status = 'running' AND e.id <> %s AND c.enabled AND e.deleting_at IS NULL
+                   ORDER BY e.id""", (event_id,))
+    others = cur.fetchall()
+    keys = {}
+    for cid, cname, source, lib in mine:
+        if source:
+            keys[("src", source_key(source))] = cname or cid
+        if lib:
+            keys[("lib", lib)] = cname or cid
+    out: dict[str, dict] = {}
+    for _oid, oslug, oname, ocname, osource, olib in others:
+        hit = (osource and keys.get(("src", source_key(osource)))) or (olib and keys.get(("lib", olib)))
+        if hit:
+            item = out.setdefault(oslug, {"slug": oslug, "name": oname, "cameras": []})
+            if hit not in item["cameras"]:
+                item["cameras"].append(hit)
+    return list(out.values())
+
+
+def conflict_message(conflicts: list[dict]) -> str:
+    parts = [f"“{c['name']}” is live and uses {', '.join(c['cameras'])}" for c in conflicts]
+    return ("This event can’t start yet: " + "; ".join(parts) +
+            ". A camera can be used by one live event at a time. End that event first.")
+
+
+def start_event(db, slug: str, actor: str = "host", end_conflicting: bool = False) -> dict | None:
+    """Start this event. Other running events keep running (several events
+    run at once, one per banquet), unless they use one of this event's
+    cameras: then the start is refused with CameraConflict, or, with
+    end_conflicting=True (the host confirmed), those events are ended first.
     Started by hand after its scheduled end, the event is left for the host
     to end (the scheduler would otherwise end it at once)."""
     from .event_schedule import log_transition
@@ -308,10 +378,20 @@ def start_event(db, slug: str, actor: str = "host") -> dict | None:
     with db._lock:
         with db.transaction():
             with db._conn.cursor() as cur:
-                cur.execute("""UPDATE events SET status = 'stopped', ended_at = now(), phase = 'ending', phase_changed_at = now()
-                               WHERE status = 'running' AND slug <> %s RETURNING id""", (slug,))
-                for (oid,) in cur.fetchall():
-                    log_transition(cur, oid, actor, "end", "live", "ending", f"another event ({slug}) was started")
+                # Serialise starts, so two events claiming one camera at the
+                # same moment can't both pass the check.
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (START_LOCK_KEY,))
+                cur.execute("SELECT id FROM events WHERE slug = %s", (slug,))
+                eid = cur.fetchone()[0]
+                conflicts = camera_conflicts(cur, eid)
+                if conflicts and not end_conflicting:
+                    raise CameraConflict(conflict_message(conflicts), conflicts)
+                for c in conflicts:
+                    cur.execute("""UPDATE events SET status = 'stopped', ended_at = now(), phase = 'ending', phase_changed_at = now()
+                                   WHERE slug = %s AND status = 'running' RETURNING id""", (c["slug"],))
+                    for (oid,) in cur.fetchall():
+                        log_transition(cur, oid, actor, "end", "live", "ending",
+                                       f"its cameras were needed by another event ({slug})")
                 cur.execute("""UPDATE events SET status = 'running', ended_at = NULL, phase = 'starting', phase_note = '',
                                       phase_changed_at = now(), run_started_at = now(),
                                       auto_end = (ends_at IS NULL OR ends_at > now())
@@ -340,9 +420,28 @@ def stop_event(db, slug: str, actor: str = "host") -> dict | None:
     return get_event(db, slug)
 
 
+START_LOCK_KEY = 7_391_022_402  # pg advisory lock held while an event starts (camera check + start)
+
+
+def running_events(db) -> list[str]:
+    """Every running event (several run at once, one per banquet)."""
+    rows = db.execute("SELECT slug FROM events WHERE status = 'running' AND deleting_at IS NULL ORDER BY run_started_at, id",
+                      fetch="all")
+    return [r[0] for r in rows or []]
+
+
+def is_running(db, slug: str | None) -> bool:
+    if not slug:
+        return False
+    row = db.execute("SELECT 1 FROM events WHERE slug = %s AND status = 'running'", (slug,), fetch="one")
+    return bool(row)
+
+
 def running_event(db) -> str | None:
-    row = db.execute("SELECT slug FROM events WHERE status = 'running'", fetch="one")
-    return row[0] if row else None
+    """The first running event (kept for older callers and scripts; the
+    processor and website use running_events)."""
+    events = running_events(db)
+    return events[0] if events else None
 
 
 def cameras_version(db, slug: str) -> int:

@@ -84,10 +84,13 @@ def empty_arrivals() -> dict:
 
 
 class ProcessorLink:
-    """Follows the processor's live updates and fans them out to browsers."""
+    """Follows one event's live updates from the processor and fans them out
+    to the browsers watching that event (event="" = processor-wide)."""
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, event: str = ""):
         self.settings = settings
+        self.event = event or ""
+        self.running = False  # the processor has a session for this event
         self.online = False
         self.version = 0
         self.boot = ""
@@ -110,6 +113,8 @@ class ProcessorLink:
         return {
             "type": "state",
             "processor_online": self.online,
+            "event": self.event or None,
+            "event_running": self.running,
             "cameras": self.cameras,
             "detections": self.detections,
             "events": self.events[-100:],
@@ -127,6 +132,7 @@ class ProcessorLink:
 
     def _apply(self, data: dict) -> dict:
         self.version = data["version"]
+        self.running = data.get("running", True) if self.event else True
         self.cameras.update(data.get("cameras") or {})
         self.detections.update(data.get("detections") or {})
         for cid in data.get("removed") or []:
@@ -161,7 +167,8 @@ class ProcessorLink:
         async with httpx.AsyncClient(base_url=base, headers=self.headers, timeout=httpx.Timeout(20, connect=2)) as client:
             while self.clients:
                 try:
-                    r = await client.get("/internal/updates", params={"since": self.version, "timeout": 10, "boot": self.boot})
+                    r = await client.get("/internal/updates", params={"since": self.version, "timeout": 10, "boot": self.boot,
+                                                                     "event": self.event})
                     r.raise_for_status()
                     data = r.json()
                     restarted = data.get("boot", "") != self.boot
@@ -184,7 +191,7 @@ class ProcessorLink:
             return
         try:
             async with httpx.AsyncClient(base_url=self.settings.internal_url, headers=self.headers, timeout=3) as client:
-                r = await client.get("/internal/updates", params={"since": 0, "timeout": 0})
+                r = await client.get("/internal/updates", params={"since": 0, "timeout": 0, "event": self.event})
                 r.raise_for_status()
                 data = r.json()
             self.cameras, self.detections, self.events = {}, {}, []
@@ -196,7 +203,39 @@ class ProcessorLink:
 
     async def proxy_get(self, path: str, timeout: float = 10) -> httpx.Response:
         async with httpx.AsyncClient(base_url=self.settings.internal_url, headers=self.headers, timeout=timeout) as client:
-            return await client.get(path)
+            return await client.get(path, params={"event": self.event} if self.event else None)
+
+
+class ProcessorLinks:
+    """One ProcessorLink per event being watched, plus the processor-wide one
+    (``root``). Links of events nobody watches are dropped again."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.root = ProcessorLink(settings)
+        self._links: dict[str, ProcessorLink] = {}
+
+    def get(self, event: str | None) -> ProcessorLink:
+        if not event:
+            return self.root
+        link = self._links.get(event)
+        if link is None:
+            if len(self._links) > 64:  # forget idle links (events nobody is watching)
+                for k in [k for k, v in self._links.items() if not v.clients][:32]:
+                    self._links.pop(k, None)
+            link = self._links[event] = ProcessorLink(self.settings, event)
+        return link
+
+    @property
+    def online(self) -> bool:
+        return self.root.online or any(link.online for link in self._links.values())
+
+    async def refresh(self, event: str | None = None) -> ProcessorLink:
+        link = self.get(event)
+        await link.refresh()
+        if event:
+            self.root.online = link.online
+        return link
 
 
 def test_source(source: str, timeout_s: float = 10) -> dict:
@@ -251,8 +290,9 @@ def test_source(source: str, timeout_s: float = 10) -> dict:
 def build_router(settings: Settings, require_login, db_func, event_id_func, ws_authorized, default_event=None) -> APIRouter:
     router = APIRouter()
     default_event = default_event or (lambda: settings.event_slug)
-    link = ProcessorLink(settings)
-    router.link = link  # type: ignore[attr-defined]  (used by tests)
+    links = ProcessorLinks(settings)
+    router.links = links  # type: ignore[attr-defined]  (used by the Banquet Setup API and tests)
+    router.link = links.root  # type: ignore[attr-defined]
 
     def manager_for(event: str | None) -> DbCameraManager:
         slug = event or default_event()
@@ -260,25 +300,26 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
             raise HTTPException(status_code=404, detail="no such event; create it on the Events page first")
         return DbCameraManager(db_func(), slug)
 
-    def running() -> str | None:
-        from .event_registry import running_event
+    def is_running(slug: str) -> bool:
+        from .event_registry import is_running as _is_running
 
         try:
-            return running_event(db_func())
+            return _is_running(db_func(), slug)
         except Exception:  # noqa: BLE001
-            return None
+            return False
 
     def merged_cameras(manager: DbCameraManager) -> list[dict]:
         out = []
-        is_running = running() == manager.event_slug
+        is_running_now = is_running(manager.event_slug)
+        link = links.get(manager.event_slug)
         for cam in manager.load():
             view = CameraManager.public_view(cam)
-            live = link.cameras.get(cam.id) if link.online and is_running else None
+            live = link.cameras.get(cam.id) if link.online and is_running_now else None
             view["live"] = live
             if not cam.enabled:
                 view["status"] = "DISABLED"
-            elif not is_running:
-                view["status"] = "EVENT STOPPED"  # only the running event's cameras are connected
+            elif not is_running_now:
+                view["status"] = "EVENT STOPPED"  # only running events' cameras are connected
             elif live:
                 view["status"] = live.get("status", "CONNECTING")
             else:
@@ -288,10 +329,10 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
 
     @router.get("/api/cameras")
     async def list_cameras(event: str = Query(default=None), _: str = Depends(require_login)):
-        await link.refresh()
         manager = manager_for(event)
+        link = await links.refresh(manager.event_slug)
         return {"processor_online": link.online, "event": manager.event_slug,
-                "event_running": running() == manager.event_slug, "cameras": merged_cameras(manager)}
+                "event_running": is_running(manager.event_slug), "cameras": merged_cameras(manager)}
 
     @router.post("/api/cameras", status_code=201)
     def add_camera(data: dict = Body(...), event: str = Query(default=None), _: str = Depends(require_login)):
@@ -356,9 +397,9 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         if cam is None:
             raise HTTPException(status_code=404, detail="camera not found")
         try:
-            if running() != manager.event_slug:
+            if not is_running(manager.event_slug):
                 raise httpx.HTTPError("event not running")
-            r = await link.proxy_get(f"/internal/frame/{cam_id}", timeout=12)
+            r = await links.get(manager.event_slug).proxy_get(f"/internal/frame/{cam_id}", timeout=12)
             if r.status_code == 200:
                 return Response(r.content, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
         except httpx.HTTPError:
@@ -374,11 +415,11 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
         manager = manager_for(event)
         if manager.get(cam_id) is None:
             raise HTTPException(status_code=404, detail="camera not found")
-        if running() != manager.event_slug:
+        if not is_running(manager.event_slug):
             raise HTTPException(status_code=409, detail="this event isn't running; start it to see live video")
-        client = httpx.AsyncClient(base_url=settings.internal_url, headers=link.headers, timeout=httpx.Timeout(None, connect=3))
+        client = httpx.AsyncClient(base_url=settings.internal_url, headers=links.root.headers, timeout=httpx.Timeout(None, connect=3))
         try:
-            req = client.build_request("GET", f"/internal/stream/{cam_id}")
+            req = client.build_request("GET", f"/internal/stream/{cam_id}", params={"event": manager.event_slug})
             upstream = await client.send(req, stream=True)
         except httpx.HTTPError:
             await client.aclose()
@@ -407,6 +448,10 @@ def build_router(settings: Settings, require_login, db_func, event_id_func, ws_a
             await ws.close(code=4401)
             return
         await ws.accept()
+        # Each browser follows the event it has open (?event=slug); several
+        # live events are followed independently. No event: processor status only.
+        event = ws.query_params.get("event") or ""
+        link = links.get(event)
         q: asyncio.Queue = asyncio.Queue()
         link.clients.add(q)
         link.ensure_running()
