@@ -312,3 +312,8 @@ app.include_router(build_camera_setup_router(settings, require_login, db, camera
 from .event_people_api import build_event_people_router  # noqa: E402
 
 app.include_router(build_event_people_router(settings, require_login, db, live_snapshot))
+
+# People data ZIP (every guest of one event, photos by zone + metadata).
+from .people_export import build_people_export_router  # noqa: E402
+
+app.include_router(build_people_export_router(settings, require_login, db))

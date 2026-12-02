@@ -172,6 +172,9 @@ svg.i { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none;
 @media (hover: hover) and (pointer: fine) { .btn.danger:hover { background: color-mix(in srgb, var(--bad) 88%, #000); border-color: color-mix(in srgb, var(--bad) 88%, #000); } }
 .btn.danger-quiet { color: var(--bad); }
 @media (hover: hover) and (pointer: fine) { .btn.danger-quiet:hover { background: var(--bad-soft); border-color: color-mix(in srgb, var(--bad) 35%, var(--line-strong)); } }
+.btn.is-busy, .btn.is-busy:disabled { cursor: progress; opacity: .85; }
+.btn.is-busy::before { content: ""; width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .btn.small { height: 34px; padding: 0 12px; font-size: 14px; }
 .btn.large { height: 46px; padding: 0 22px; font-size: 15.5px; }
 a.link { color: var(--sky-ink); font-weight: 550; text-decoration: none; }
