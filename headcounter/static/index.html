@@ -62,11 +62,22 @@
     <div class="wizard-body" id="wz-body">
       <form id="wz-form-1" class="wizard-step" novalidate>
         <div class="wizard-head"><h2 id="wz-title" tabindex="-1">Create a new event</h2>
-          <p>Name the event and set when it runs. It starts and ends by itself at these times, using the cameras from Camera Setup.</p></div>
+          <p>Name the event and set when it runs. It starts and ends by itself at these times, using the cameras of its banquet.</p></div>
         <div class="draft-note" id="wz-draft" hidden><span>You’re continuing an event you started creating.</span><button type="button" class="btn small quiet" id="wz-reset">Start over</button></div>
         <div class="fields">
           <label class="field">Event Name<input class="input-hero" name="name" maxlength="120" autocomplete="off" placeholder="e.g. Neil’s House Wedding…" aria-describedby="err-name"><span class="err" id="err-name" role="alert"></span></label>
           <label class="field">Hosted by<input name="host" maxlength="120" autocomplete="off" placeholder="e.g. The D’Souza family…" aria-describedby="err-host"><small>The family or client. Shown inside the event.</small><span class="err" id="err-host" role="alert"></span></label>
+          <div class="field combo" id="wz-banquet-field">
+            <label for="wz-banquet">Banquet Name</label>
+            <div class="combo-box">
+              <input id="wz-banquet" name="banquet" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="wz-banquet-list" autocomplete="off" spellcheck="false" placeholder="Search your banquets…" aria-describedby="wz-banquet-hint err-banquet">
+              <svg class="i chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              <ul class="combo-list" id="wz-banquet-list" role="listbox" aria-label="Banquets" hidden></ul>
+            </div>
+            <small id="wz-banquet-hint">The hall where the event takes place. Its cameras are added to the event automatically.</small>
+            <div class="combo-empty" id="wz-banquet-empty" hidden><span>No banquets have been created yet.</span><a class="btn small" href="#/banquets" id="wz-open-banquets">Open Banquet Setup</a></div>
+            <span class="err" id="err-banquet" role="alert"></span>
+          </div>
           <div class="wizard-grid">
             <fieldset class="field"><legend>Starts</legend>
               <div class="when"><input type="date" name="start_date" aria-label="Start date" required><input type="time" name="start_time" aria-label="Start time" step="300" required></div>
@@ -121,7 +132,7 @@
   </div>
 </dialog>
 
-<!-- Add / edit camera (Camera Setup, or one event's own copy) -->
+<!-- Add / edit camera (a banquet's permanent cameras, or one event's own copy) -->
 <dialog id="cam-dialog" class="wide" aria-labelledby="cam-dialog-title">
   <form id="cam-form" method="dialog" novalidate>
     <h2 id="cam-dialog-title">Add camera</h2>
@@ -168,6 +179,23 @@
       <span class="spacer"></span>
       <button type="button" class="btn" data-close>Cancel</button>
       <button type="submit" class="btn primary" id="save-camera">Save camera</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Add / rename a banquet -->
+<dialog id="bq-dialog" class="bq-dialog" aria-labelledby="bq-title">
+  <form id="bq-form" method="dialog" novalidate>
+    <p class="overline" id="bq-over">Banquet Setup</p>
+    <h2 id="bq-title">Add a banquet</h2>
+    <p class="dialog-sub" id="bq-sub">A banquet hall of your venue. You add its CCTV cameras once, and every event held there uses them automatically.</p>
+    <label class="field">Banquet Name<input class="input-hero" name="name" maxlength="60" autocomplete="off" placeholder="e.g. Grand Ballroom…" aria-describedby="bq-hint bq-error"></label>
+    <p class="hint" id="bq-hint">For example Grand Ballroom, Royal Banquet, Crystal Hall, Garden Banquet or Banquet 1.</p>
+    <p class="form-error" id="bq-error" role="alert"></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary large" id="bq-save">Create Banquet</button>
     </div>
   </form>
 </dialog>

@@ -83,7 +83,18 @@ def _row(r) -> dict:
         "last_checkpoint": float(r[28]) if r[28] is not None else None,
         "banquet": {"banquet_id": r[29], "name": r[30], "deleted": r[31] == "deleted"} if r[29] else None,
         "banquet_id": r[29], "banquet_name": r[30],
+        **_live_status(r[32]),
     }
+
+
+def _live_status(detail) -> dict:
+    """Camera connections and load warning of a running event, from the
+    processor's latest checkpoint (each live event has its own)."""
+    if not detail:
+        return {"live_cameras": None, "resource_warning": None}
+    cams = (detail.get("cameras") or {}).values()
+    return {"live_cameras": {"online": sum(1 for c in cams if c.get("connected")), "total": len(cams)},
+            "resource_warning": detail.get("resource_warning") or None}
 
 
 SELECT = """SELECT e.slug, e.name, e.host, e.status, e.created_at,
@@ -98,7 +109,9 @@ SELECT = """SELECT e.slug, e.name, e.host, e.status, e.created_at,
                    e.timezone, e.phase, e.phase_note, e.cover_file, e.cover_pos_x, e.cover_pos_y, e.cover_version,
                    e.auto_end, extract(epoch from e.run_started_at),
                    (SELECT extract(epoch from max(k.at)) FROM counts k WHERE k.event_id = e.id),
-                   b.slug, b.name, b.status
+                   b.slug, b.name, b.status,
+                   CASE WHEN e.status = 'running' THEN
+                     (SELECT k.detail FROM counts k WHERE k.event_id = e.id ORDER BY k.at DESC LIMIT 1) END
             FROM events e LEFT JOIN banquets b ON b.id = e.banquet_id"""
 VISIBLE = " e.deleting_at IS NULL"
 

@@ -37,8 +37,10 @@ review queue and is never counted. Everything runs on the venue's own computer.
 
 - An event is a wedding or function with a name, host, schedule, type and an
   optional cover photograph. Events start and stop by themselves on schedule.
-- Cameras are set up once (Camera Setup) with a role (entry, exit, monitoring)
-  and a counting line, then copied into each event.
+- A venue has several banquet halls (Banquet Setup). Each banquet's cameras
+  are set up once with a role (entry, exit, monitoring) and a counting line,
+  then copied into each event held there. Events in different banquets can
+  run at the same time, each fully separate.
 - During an event: live video with person boxes, a live activity feed, and a
   People page of anonymous guest profiles (G-0001…) with CCTV photo crops by zone.
 - After an event: totals, peak arrival, export, privacy deletion.

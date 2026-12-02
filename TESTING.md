@@ -46,10 +46,11 @@ Lost the password? See "Forgot the dashboard password" below.
 
 Everything is done on the website; you never edit a file.
 
-1. Click **Camera Setup** in the left menu, then **Add camera**. You do
-   this once for the venue; every event after that uses these cameras.
-   (Upgraded from an older version? Camera Setup is filled once from your
-   most recent event's cameras.)
+1. Click **Banquet Setup** in the left menu, then **+ Add Banquet** and
+   name the hall (e.g. `Grand Ballroom`). Open it and click **Add Camera**.
+   You do this once per banquet; every event held there uses these cameras.
+   (Upgraded from an older version? Your old Camera Setup cameras are listed
+   on Banquet Setup as "not in a banquet yet": move each into its banquet.)
 2. **Camera name**: e.g. `Main entrance`. **Zone**: e.g. `Entry`, `Hall`,
    `Buffet`, `Exit` (shown on guest photos: GUEST ENTERED HALL).
 3. **Camera link (RTSP)**: paste your link, e.g.
@@ -210,7 +211,7 @@ replayed later without walking again:
    `final: unique guests=… inside=… in=… out=…`.
    (A message saying `hall.mp4` was not found is fine.)
 4. See the counts and People at **http://localhost:8000/?event=phone-test**
-   (replays don't use Camera Setup) and the folders in
+   (replays don't use Banquet Setup) and the folders in
    `C:\headcounter\data\events\phone-test\People\`.
 5. Compare with your notes: unique guests = number of different people;
    in = doorway entries; one folder per person, one person per photo.
@@ -249,7 +250,7 @@ Settings are in `.env` (open with Notepad; run `hc restart` after a change):
   `REID_NEW_THRESHOLD` a little. More cases will go to review instead.
 - **Too many reviews** → install OSNet and its weights (see README >
   Models); the colour fallback is much less sure about similar outfits.
-- **Entries not counted** → in Camera Setup (or the event's Event settings), **Edit** the entrance
+- **Entries not counted** → in Banquet Setup (or the event's Event settings), **Edit** the entrance
   camera: check its role is **ENTRY**, drag the line ends to where people's
   feet cross the doorway, and check INSIDE is on the venue side
   (for the video test, edit the `line` in `cameras.replay.yaml`:
@@ -319,11 +320,13 @@ HC_PASSWORD=... HC_SOURCES="rtsp://u:p@cam1/...,rtsp://u:p@cam2/...,rtsp://u:p@c
 HC_PASSWORD=... HC_SOURCE="rtsp://user:pass@ip:554/..." node tests/frontend/cameras_check.js
 ```
 
-The journey check adds its cameras to the test event only (Camera Setup is
+The journey check adds its cameras to the test event only (Banquet Setup is
 not changed), starts it, and checks live video, counts, People, a guest's
 zone photos, Activity and that no camera password reaches the browser.
-The cameras check adds a "Camera check" camera in Camera Setup, tests,
-edits, turns it off and on, and removes it again.
+(It still drives the older one-page Create Event form and needs updating to
+the two-step wizard; `events_check.js` covers the wizard without cameras.)
+The cameras check adds a "Camera check hall" banquet with a "Camera check"
+camera, tests, edits, turns it off and on, and removes both again.
 
 Without cameras, test streams can be served from recorded videos with
 [MediaMTX](https://github.com/bluenviron/mediamtx) (an RTSP server) and

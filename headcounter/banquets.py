@@ -23,8 +23,10 @@ log = logging.getLogger(__name__)
 
 MAX_NAME = 60
 STATUSES = ("active", "inactive")
-# Events that still need their banquet: running, about to run, or scheduled.
-BUSY_SQL = "(e.status = 'running' OR e.phase IN ('scheduled', 'starting', 'live', 'ending', 'error'))"
+# Events that still need their banquet: running, about to run, or scheduled
+# (the same rule as the overlap check; an event that is only wrapping up its
+# final save after it ended keeps its own camera copy and doesn't block).
+BUSY_SQL = "(e.status = 'running' OR e.phase IN ('scheduled', 'starting', 'live', 'error'))"
 
 
 class BanquetInUse(Exception):
