@@ -69,7 +69,7 @@ let toastTimer;
 function toast(text) {
   document.querySelector(".toast")?.remove();
   const t = h("div", { class: "toast", role: "status" }, text);
-  document.body.append(t); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.remove(), 3200);
+  document.body.append(t); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.remove(), Math.min(9000, 2600 + text.length * 45));
 }
 for (const d of document.querySelectorAll("dialog")) {
   d.addEventListener("click", (e) => { if (e.target.closest("[data-close]")) d.close(); });
@@ -134,23 +134,31 @@ applyCountMode(document.documentElement.dataset.count);
 /* -------------------------------------------------------------------- state */
 const S = {
   events: [], running: null, loaded: false, loadError: "",
+  tz: "Asia/Kolkata",  // the venue time zone (from the server): all event dates and times use it
   procOnline: false,
   live: {}, dets: {}, feed: [], summary: {},   // the running event's live data (from /ws/cameras)
   ws: null,
   view: null,          // the route being shown
   cleanups: [],        // run when leaving a view
   eventCams: [],       // cameras of the event being shown
+  setupCams: null,     // Camera Setup (for the Create Event note)
 };
 const evBySlug = (slug) => S.events.find((e) => e.slug === slug) || null;
 const isRunning = (slug) => !!slug && S.running === slug;
 const ROLE = { entry: "Entry", exit: "Exit", monitoring: "Monitoring" };
 const STATUS = {
-  running: ["Running", "ok"], setup: ["Setting up", ""], stopped: ["Stopped", ""],
+  running: ["Running", "ok"], setup: ["Not started", ""], stopped: ["Stopped", ""],
   ONLINE: ["Online", "ok"], CONNECTING: ["Connecting", "warn"], OFFLINE: ["Offline", "bad"], DISABLED: ["Disabled", ""],
   "EVENT STOPPED": ["Not running", ""], TESTED: ["Tested", "ok"], "TEST FAILED": ["Test failed", "bad"], "NOT TESTED": ["Not tested", "warn"],
   inside: ["Inside", "ok"], exited: ["Left", ""], unknown: ["Not sure", "warn"],
 };
+/* Event lifecycle (events.phase from the server). */
+const PHASE = {
+  draft: ["Not scheduled", ""], scheduled: ["Scheduled", "sky"], starting: ["Starting", "sky pulse"], live: ["Live", "ok pulse"],
+  ending: ["Ending", "warn"], completed: ["Completed", ""], missed: ["Missed", "bad"], error: ["Error", "bad"],
+};
 const chip = (key) => { const [text, cls] = STATUS[key] || [key, ""]; return h("span", { class: `chip ${cls}` }, text); };
+const phaseChip = (ev) => { const [text, cls] = PHASE[ev.phase] || PHASE.draft; return h("span", { class: `chip ${cls}`, title: ev.phase_note || null }, text); };
 const zoneBadge = (z) => h("span", { class: "zone" }, z);
 const EVENT_LABELS = {
   guest_new: "New guest", guest_matched: "Guest recognised", guest_merged: "Guests merged", photo_captured: "Photo captured",
@@ -163,14 +171,94 @@ const EVENT_LABELS = {
 };
 const GUEST_TYPES = new Set(["guest_new", "guest_matched", "guest_merged", "photo_captured", "match_uncertain", "review_queued",
   "entry_confirmed", "exit_confirmed", "crossing_unresolved", "zone_entered", "camera_connected", "camera_reconnected", "camera_disconnected"]);
+const EVENT_TYPES = ["Wedding", "Engagement", "Pre-wedding", "Baby Shoot", "Birthday Party", "Communion", "Anniversary", "Corporate Event", "Other"];
+
+/* ------------------------------------------------------------------- icons */
+const ICON_PATHS = {
+  events: "M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v10a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5zM4 10h16M8.5 3v4M15.5 3v4",
+  plus: "M12 5v14M5 12h14",
+  camera: "M3.5 8.5A2.5 2.5 0 0 1 6 6h7a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 13 18H6a2.5 2.5 0 0 1-2.5-2.5zM15.5 10.5l5-3v9l-5-3",
+  settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.5 7.5 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.5 7.5 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.5 7.5 0 0 0 2.6-1.5l2.4 1 2-3.4z",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  open: "M14 4h6v6M20 4l-9 9M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10",
+  trash: "M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7",
+  play: "M8 5.5v13l11-6.5z",
+  stop: "M7 7h10v10H7z",
+  back: "M15 6l-6 6 6 6",
+  clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
+  users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.6-3.6 3.2-5.8 6.5-5.8s5.9 2.2 6.5 5.8M16 4.2a3.5 3.5 0 0 1 0 6.6M18.5 14.5c1.7.8 2.8 2.6 3.1 5.5",
+  pin: "M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
+};
+function icon(name, cls = "i") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", cls); svg.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("d", ICON_PATHS[name] || ""); svg.append(p);
+  return svg;
+}
+
+/* Cover placeholders: a line illustration per event type (no fake photos). */
+const PH = {
+  Wedding: ["wedding", '<circle cx="47" cy="68" r="22" stroke="#22252A" stroke-width="2.4"/><circle cx="73" cy="68" r="22" stroke="#245A85" stroke-width="2.4"/><path d="M73 46l-5-7h10z" stroke="#245A85" stroke-width="2"/>'],
+  Engagement: ["engagement", '<circle cx="60" cy="74" r="24" stroke="#22252A" stroke-width="2.4"/><path d="M48 40l6-9h12l6 9-12 12z" stroke="#245A85" stroke-width="2.2"/><path d="M48 40h24M54 31l6 21 6-21" stroke="#245A85" stroke-width="1.4"/>'],
+  "Pre-wedding": ["prewedding", '<rect x="24" y="40" width="72" height="50" rx="9" stroke="#22252A" stroke-width="2.4"/><path d="M46 40l5-8h18l5 8" stroke="#22252A" stroke-width="2.4"/><circle cx="60" cy="65" r="15" stroke="#245A85" stroke-width="2.4"/><path d="M60 72c-6-4-8-7-8-10a4 4 0 0 1 8-1 4 4 0 0 1 8 1c0 3-2 6-8 10z" stroke="#245A85" stroke-width="1.6"/>'],
+  "Baby Shoot": ["baby", '<path d="M70 30a30 30 0 1 0 22 46A26 26 0 0 1 70 30z" stroke="#22252A" stroke-width="2.4"/><path d="M84 34l2 5 5 2-5 2-2 5-2-5-5-2 5-2zM98 56l1.5 3.5L103 61l-3.5 1.5L98 66l-1.5-3.5L93 61l3.5-1.5z" stroke="#245A85" stroke-width="1.8"/>'],
+  "Birthday Party": ["birthday", '<ellipse cx="46" cy="48" rx="15" ry="18" stroke="#245A85" stroke-width="2.4"/><ellipse cx="74" cy="42" rx="15" ry="18" stroke="#22252A" stroke-width="2.4"/><path d="M46 66l-3 4h6zM74 60l-3 4h6z" stroke-width="1.8" stroke="#22252A"/><path d="M46 70c4 10-6 16 2 30M74 64c-6 12 6 20-2 36" stroke="#22252A" stroke-width="1.6"/>'],
+  Communion: ["communion", '<rect x="52" y="52" width="16" height="44" rx="3" stroke="#22252A" stroke-width="2.4"/><path d="M60 52v-6" stroke="#22252A" stroke-width="2"/><path d="M60 26c6 7 6 12 0 16-6-4-6-9 0-16z" stroke="#245A85" stroke-width="2.2"/><circle cx="60" cy="36" r="17" stroke="#245A85" stroke-width="1.2" stroke-dasharray="2 5"/>'],
+  Anniversary: ["anniversary", '<g transform="rotate(-14 46 60)"><path d="M34 34h24l-2 18a10 10 0 0 1-20 0zM46 62v26M38 88h16" stroke="#22252A" stroke-width="2.4"/></g><g transform="rotate(14 74 60)"><path d="M62 34h24l-2 18a10 10 0 0 1-20 0zM74 62v26M66 88h16" stroke="#245A85" stroke-width="2.4"/></g><path d="M60 22v8M52 26l3 5M68 26l-3 5" stroke="#245A85" stroke-width="1.8"/>'],
+  "Corporate Event": ["corporate", '<rect x="26" y="30" width="68" height="44" rx="5" stroke="#22252A" stroke-width="2.4"/><path d="M60 74v12M46 96l14-10 14 10" stroke="#22252A" stroke-width="2.4"/><path d="M40 62v-8M52 62V46M64 62V50M76 62V40" stroke="#245A85" stroke-width="3"/>'],
+  Other: ["other", '<path d="M60 26l6 22 22 6-22 6-6 22-6-22-22-6 22-6z" stroke="#22252A" stroke-width="2.4"/><path d="M88 80l2.5 6 6 2.5-6 2.5-2.5 6-2.5-6-6-2.5 6-2.5z" stroke="#245A85" stroke-width="2"/>'],
+};
+function placeholder(ev, small = false) {
+  const [cls, art] = PH[ev.event_type] || PH.Other;
+  const label = ev.event_type_label || ev.event_type || "Event";
+  const wrap = h("div", { class: `ph ph-${cls}${small ? " sm" : ""}`, role: "img", "aria-label": `${label} (no photo yet)` });
+  const inner = h("div", { class: "ph-art" });
+  inner.innerHTML = `<svg viewBox="0 0 120 120" aria-hidden="true">${art}</svg>`;
+  inner.append(h("span", { class: "ph-label" }, label));
+  wrap.append(inner);
+  return wrap;
+}
+function coverImg(ev, size = "card", attrs = {}) {
+  const c = ev.cover;
+  return h("img", { src: size === "card" ? c.card_url : c.url, alt: "", width: 1200, height: 800, decoding: "async",
+    style: `object-position:${c.x}% ${c.y}%`, ...attrs });
+}
+
+/* ------------------------------------------------------------- venue time */
+const TZF = {};
+function tzFmt(key, opts) { const k = `${S.tz}|${key}`; return TZF[k] || (TZF[k] = new Intl.DateTimeFormat(undefined, { timeZone: S.tz, ...opts })); }
+const dayKey = (t) => new Intl.DateTimeFormat("en-CA", { timeZone: S.tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(t * 1000));
+const venueToday = () => dayKey(Date.now() / 1000);
+const venueDay = (offset) => { const [y, m, d] = venueToday().split("-").map(Number); const t = new Date(Date.UTC(y, m - 1, d + offset)); return t.toISOString().slice(0, 10); };
+const fmtVTime = (t) => (t ? tzFmt("t", { hour: "numeric", minute: "2-digit" }).format(new Date(t * 1000)) : "–");
+const fmtVDay = (t) => (t ? tzFmt("d", { weekday: "short", day: "numeric", month: "short" }).format(new Date(t * 1000)) : "–");
+const fmtVDayLong = (iso) => new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date(`${iso}T12:00:00Z`));
+const fmtVWeekday = (iso) => new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "long" }).format(new Date(`${iso}T12:00:00Z`));
+const fmtVDate = (iso) => new Intl.DateTimeFormat(undefined, { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" }).format(new Date(`${iso}T12:00:00Z`));
+const tzShort = () => { try { return tzFmt("z", { timeZoneName: "short" }).formatToParts(new Date()).find((p) => p.type === "timeZoneName").value; } catch (e) { return S.tz; } };
+/* "Sat, 5 Dec · 6:00 pm – 11:30 pm" (end date added when it differs). */
+function whenText(ev) {
+  if (!ev.starts_at) return ev.event_date ? fmtDay(ev.event_date) : "No schedule yet";
+  const sameDay = ev.ends_at && dayKey(ev.starts_at) === dayKey(ev.ends_at);
+  const end = ev.ends_at ? (sameDay ? fmtVTime(ev.ends_at) : `${fmtVDay(ev.ends_at)}, ${fmtVTime(ev.ends_at)}`) : "";
+  return `${fmtVDay(ev.starts_at)} · ${fmtVTime(ev.starts_at)}${end ? ` – ${end}` : ""}`;
+}
+const evDayKey = (ev) => (ev.starts_local ? ev.starts_local.date : ev.event_date || (ev.created_at ? dayKey(ev.created_at) : venueToday()));
+const evSortTime = (ev) => ev.starts_at || (ev.event_date ? Date.parse(`${ev.event_date}T12:00:00Z`) / 1000 : ev.created_at || 0);
+function tickClock() {
+  const el = $("venue-clock"); if (!el) return;
+  el.textContent = `Venue time ${tzFmt("clock", { hour: "numeric", minute: "2-digit" }).format(new Date())} · ${S.tz.replace("_", " ")}`;
+}
 
 /* -------------------------------------------------------------------- data */
 async function loadEvents() {
   try {
     const d = await api("/api/event-registry");
     S.events = d.events; S.running = d.running; S.loaded = true; S.loadError = "";
+    if (d.timezone && d.timezone !== S.tz) { S.tz = d.timezone; tickClock(); }
   } catch (e) { S.loadError = e.message; }
-  renderRail();
+  renderNav();
   return S.events;
 }
 function setProcessor(online) {
@@ -212,13 +300,15 @@ function every(ms, fn) { const t = setInterval(fn, ms); S.cleanups.push(() => cl
 
 /* ------------------------------------------------------------------ routing */
 function parseRoute() {
-  const raw = location.hash.replace(/^#\/?/, "");
-  const parts = raw.split("/").filter(Boolean).map(decodeURIComponent);
+  const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
+  const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
+  const q = new URLSearchParams(query || "");
   if (parts[0] === "e" && parts[1]) {
     const sub = parts[2] || "overview";
-    return { level: "event", slug: parts[1], page: ["overview", "live", "people", "activity", "settings"].includes(sub) ? sub : "overview", rest: parts.slice(3) };
+    return { level: "event", slug: parts[1], page: ["overview", "live", "people", "activity", "settings"].includes(sub) ? sub : "overview", rest: parts.slice(3), q };
   }
-  if (["events", "cameras", "settings"].includes(parts[0])) return { level: "app", page: parts[0], rest: parts.slice(1) };
+  if (["events", "cameras", "settings"].includes(parts[0])) return { level: "app", page: parts[0], rest: parts.slice(1), q };
+  if (parts[0] === "create") return { level: "app", page: "events", rest: [], q, create: true };
   return null;
 }
 /* Old links (#event, #people, ?event=...) keep working. */
@@ -232,153 +322,582 @@ function legacyRoute() {
   if (slug && params.get("event")) return `#/e/${enc(slug)}/overview`;
   return "#/events";
 }
+let lastRouteKey = "";
 function route() {
   const r = parseRoute();
   if (!r) { history.replaceState(null, "", location.pathname + legacyRoute()); return route(); }
+  setDrawer(false);
+  if (r.create) { history.replaceState(null, "", location.pathname + "#/events"); openWizard(); if (S.view && S.view.page === "events" && S.view.level === "app") return; return route(); }
+  const key = r.level === "event" ? `e/${r.slug}/${r.page}/${r.rest.join("/")}` : r.page;
+  if (S.view && key === lastRouteKey && r.page === "events" && r.level === "app") { S.view.q = r.q; return; }  // only filters changed
+  lastRouteKey = key;
   for (const fn of S.cleanups.splice(0)) { try { fn(); } catch (e) { /* ignore */ } }
   S.view = r;
-  renderRail();
+  renderNav();
   const main = $("main"); main.innerHTML = "";
   const view = r.level === "event" ? renderEventView : { events: renderEvents, cameras: renderCameraSetup, settings: renderSettings }[r.page];
   view(main, r);
   window.scrollTo(0, 0);
-  if (document.activeElement && document.activeElement !== document.body && !main.contains(document.activeElement)) main.focus({ preventScroll: true });
+  if (document.activeElement && document.activeElement !== document.body && !main.contains(document.activeElement)
+      && !$("wizard").open) main.focus({ preventScroll: true });
 }
 window.addEventListener("hashchange", route);
 
-function renderRail() {
+/* ---------------------------------------------------------------- sidebar */
+function renderNav() {
   const r = S.view; if (!r) return;
   const nav = $("nav"); nav.innerHTML = "";
-  const link = (href, label, current, extra) => nav.append(h("a", { href, "aria-current": current ? "page" : null }, h("span", null, label), extra || null));
-  if (r.level === "event") {
-    const ev = evBySlug(r.slug);
-    $("rail-event").hidden = false;
-    $("rail-event-name").textContent = ev ? ev.name : r.slug;
-    $("rail-event-meta").textContent = ev ? [ev.event_date ? fmtDay(ev.event_date) : null, (STATUS[ev.status] || [ev.status])[0]].filter(Boolean).join(" · ") : "";
-    const base = `#/e/${enc(r.slug)}`;
-    link(`${base}/overview`, "Overview", r.page === "overview");
-    link(`${base}/live`, "Live cameras", r.page === "live");
-    const pending = isRunning(r.slug) ? S.summary.pending_review : null;
-    link(`${base}/people`, "People", r.page === "people", pending ? h("span", { class: "count", title: "Waiting for review" }, pending) : null);
-    link(`${base}/activity`, "Activity", r.page === "activity");
-    link(`${base}/settings`, "Event settings", r.page === "settings");
-  } else {
-    $("rail-event").hidden = true;
-    link("#/events", "Events", r.page === "events");
-    link("#/cameras", "Camera Setup", r.page === "cameras");
-    link("#/settings", "Settings", r.page === "settings");
-  }
+  const current = r.level === "event" ? "events" : r.page;
+  const link = (href, label, ic, key) => nav.append(h("a", { href, "aria-current": current === key ? "page" : null }, icon(ic), h("span", null, label)));
+  link("#/events", "Events", "events", "events");
+  nav.append(h("button", { type: "button", class: "create", onclick: () => { setDrawer(false); openWizard(); } },
+    icon("plus"), h("span", null, "Create Event"), h("span", { class: "plus", "aria-hidden": "true" }, icon("plus"))));
+  link("#/cameras", "Camera Setup", "camera", "cameras");
+  link("#/settings", "Settings", "settings", "settings");
 }
+function setDrawer(open) {
+  $("side").classList.toggle("open", open); $("scrim").classList.toggle("open", open);
+  $("menu-open").setAttribute("aria-expanded", String(open));
+  if (open) $("menu-close").focus();
+}
+$("menu-open").onclick = () => setDrawer(true);
+$("menu-close").onclick = () => { setDrawer(false); $("menu-open").focus(); };
+$("scrim").onclick = () => setDrawer(false);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("side").classList.contains("open")) { setDrawer(false); $("menu-open").focus(); } });
+
+/* ------------------------------------------------------------------ menus */
+let openMenuEl = null;
+function closeMenu() { if (!openMenuEl) return; openMenuEl.btn.setAttribute("aria-expanded", "false"); openMenuEl.el.remove(); openMenuEl = null; }
+function showMenu(btn, items) {
+  if (openMenuEl && openMenuEl.btn === btn) { closeMenu(); return; }
+  closeMenu();
+  const el = h("div", { class: "menu", role: "menu" });
+  for (const it of items) {
+    if (it === "-") { el.append(h("hr")); continue; }
+    const node = it.href ? h("a", { href: it.href, role: "menuitem", class: it.danger ? "danger" : null }, icon(it.icon), it.label)
+      : h("button", { type: "button", role: "menuitem", class: it.danger ? "danger" : null }, icon(it.icon), it.label);
+    node.addEventListener("click", () => { closeMenu(); if (it.run) it.run(); });
+    el.append(node);
+  }
+  document.body.append(el);
+  const r = btn.getBoundingClientRect();
+  const w = el.offsetWidth, top = Math.min(r.bottom + 6, window.innerHeight - el.offsetHeight - 8);
+  el.style.top = `${Math.max(8, top)}px`; el.style.left = `${Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))}px`;
+  btn.setAttribute("aria-expanded", "true");
+  openMenuEl = { el, btn, y: window.scrollY };
+  el.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
+  el.addEventListener("keydown", (e) => {
+    const items2 = [...el.querySelectorAll("[role=menuitem]")]; const i = items2.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") { e.preventDefault(); items2[(i + 1) % items2.length].focus(); }
+    if (e.key === "ArrowUp") { e.preventDefault(); items2[(i - 1 + items2.length) % items2.length].focus(); }
+    if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); closeMenu(); btn.focus(); }
+  });
+}
+document.addEventListener("pointerdown", (e) => { if (openMenuEl && !openMenuEl.el.contains(e.target) && !openMenuEl.btn.contains(e.target)) closeMenu(); });
+window.addEventListener("scroll", () => { if (openMenuEl && Math.abs(window.scrollY - openMenuEl.y) > 48) closeMenu(); }, { passive: true });
+window.addEventListener("resize", closeMenu);
 
 /* ================================================================ EVENTS */
+const FILTER_KEYS = ["q", "type", "status", "date", "sort"];
+function readFilters() { const q = (S.view && S.view.q) || new URLSearchParams(); const f = {}; for (const k of FILTER_KEYS) f[k] = q.get(k) || ""; return f; }
+function writeFilters(f) {
+  const q = new URLSearchParams(); for (const k of FILTER_KEYS) if (f[k]) q.set(k, f[k]);
+  const hash = `#/events${q.toString() ? `?${q}` : ""}`;
+  history.replaceState(null, "", location.pathname + hash);
+  S.view.q = q;
+}
+const STATUS_FILTERS = [["", "All statuses"], ["live", "Live now"], ["scheduled", "Scheduled"], ["completed", "Completed"], ["missed", "Missed"], ["error", "Error"], ["draft", "Not scheduled"]];
 function renderEvents(main) {
   const page = h("div", { class: "page" });
-  const createBtn = h("button", { type: "button", class: "btn primary", onclick: openEventDialog }, "Create event");
   page.append(h("header", { class: "page-head" },
-    h("div", null, h("h1", null, "Events"), h("p", { class: "lede" }, "Each wedding or function has its own guests, photos and activity.")),
-    h("div", { class: "actions" }, createBtn)));
-  const body = h("div", { class: "event-groups" }, skeletonRows(3));
-  page.append(body); main.append(page);
-  const draw = () => {
-    body.innerHTML = "";
-    if (S.loadError && !S.loaded) { body.append(h("div", { class: "error-box" }, `Could not load events: ${S.loadError}`)); return; }
-    if (!S.events.length) {
-      body.append(h("div", { class: "card empty" }, h("h2", null, "No events yet"),
-        h("p", null, "Create your first event. It picks up the cameras from Camera Setup, and guests appear here once the event is running."),
-        h("button", { type: "button", class: "btn primary", onclick: openEventDialog }, "Create event")));
+    h("div", null, h("h1", null, "Events"), h("p", { class: "lede" }, "Every wedding and function, with its own guests, photos and activity. Events start and end on their schedule.")),
+    h("div", { class: "actions" }, h("button", { type: "button", class: "btn primary large", onclick: () => openWizard() }, icon("plus"), "Create Event"))));
+  const f = readFilters();
+  const search = h("input", { type: "search", name: "q", placeholder: "Search events by name…", "aria-label": "Search events by name", value: f.q, autocomplete: "off", spellcheck: "false" });
+  const typeSel = h("select", { name: "type", "aria-label": "Event type" }, h("option", { value: "" }, "All event types"), EVENT_TYPES.map((t) => h("option", { value: t }, t)));
+  const statusSel = h("select", { name: "status", "aria-label": "Status" }, STATUS_FILTERS.map(([v, l]) => h("option", { value: v }, l)));
+  const dateIn = h("input", { type: "date", name: "date", "aria-label": "Show events on this date", value: f.date });
+  const sortSel = h("select", { name: "sort", "aria-label": "Sort" }, h("option", { value: "" }, "Newest first"), h("option", { value: "oldest" }, "Oldest first"));
+  typeSel.value = f.type; statusSel.value = f.status; sortSel.value = f.sort;
+  const toolbar = h("div", { class: "events-toolbar", role: "search" }, h("div", { class: "search" }, icon("search"), search), typeSel, statusSel, dateIn, sortSel);
+  const note = h("div", { class: "filter-note", "aria-live": "polite" });
+  const body = h("div", { class: "event-groups" }, h("div", { class: "event-grid" }, Array.from({ length: 3 }, skeletonCard)));
+  page.append(toolbar, note, body); main.append(page);
+  const current = () => ({ q: search.value.trim(), type: typeSel.value, status: statusSel.value, date: dateIn.value, sort: sortSel.value });
+  const changed = () => { writeFilters(current()); draw(); };
+  let t = null;
+  search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(changed, 180); });
+  for (const el of [typeSel, statusSel, dateIn, sortSel]) el.addEventListener("change", changed);
+
+  function draw() {
+    const fl = current();
+    body.innerHTML = ""; note.innerHTML = "";
+    if (S.loadError && !S.loaded) {
+      body.append(h("div", { class: "error-box", role: "alert" }, h("span", null, `Couldn’t load events: ${S.loadError}. Check that the dashboard can reach PostgreSQL.`),
+        h("button", { type: "button", class: "btn small", onclick: () => loadEvents().then(draw) }, "Try Again")));
       return;
     }
-    const today = todayIso();
-    const rank = (e) => (e.status === "running" ? 0 : e.event_date === today ? 1 : e.event_date && e.event_date > today ? 2 : 3);
-    const sorted = S.events.slice().sort((a, b) => rank(a) - rank(b)
-      || (rank(a) === 2 ? (a.event_date || "").localeCompare(b.event_date || "") : (b.event_date || "").localeCompare(a.event_date || ""))
-      || (b.created_at || 0) - (a.created_at || 0));
-    const groups = [["Today", (e) => rank(e) <= 1], ["Upcoming", (e) => rank(e) === 2], ["Earlier", (e) => rank(e) === 3]];
-    for (const [title, test] of groups) {
-      const list = sorted.filter(test); if (!list.length) continue;
-      body.append(h("section", { class: "section" }, h("div", { class: "section-head" }, h("h2", null, title), h("p", null, plural(list.length, "event"))),
-        h("div", { class: "event-list" }, list.map(eventRow))));
+    if (!S.events.length) {
+      const n = S.setupCams;
+      body.append(h("div", { class: "card empty" }, h("h2", null, "Create your first event"),
+        h("p", null, `Give it a name, a start and end time, and a photo if you like. It starts by itself and uses ${n === null ? "the cameras from Camera Setup" : n ? `your ${plural(n, "enabled camera")} from Camera Setup` : "the cameras from Camera Setup (none added yet)"}.`),
+        h("div", { class: "actions", style: "justify-content:center" },
+          h("button", { type: "button", class: "btn primary large", onclick: () => openWizard() }, icon("plus"), "Create Event"),
+          n === 0 ? h("a", { class: "btn large", href: "#/cameras" }, "Set Up Cameras") : null)));
+      return;
     }
-  };
+    const q = fl.q.toLowerCase();
+    let list = S.events.filter((e) => (!q || e.name.toLowerCase().includes(q) || (e.host || "").toLowerCase().includes(q))
+      && (!fl.type || e.event_type === fl.type)
+      && (!fl.status || e.phase === fl.status || (fl.status === "live" && ["starting", "ending"].includes(e.phase)))
+      && (!fl.date || evDayKey(e) === fl.date));
+    const filtered = fl.q || fl.type || fl.status || fl.date;
+    if (filtered) {
+      note.append(h("span", null, list.length ? `${plural(list.length, "event")} found` : "No events match these filters."),
+        h("button", { type: "button", class: "btn small quiet", onclick: () => { search.value = ""; typeSel.value = ""; statusSel.value = ""; dateIn.value = ""; changed(); } }, "Clear Filters"));
+      if (!list.length) return;
+    }
+    const oldest = fl.sort === "oldest";
+    const today = venueToday(), yesterday = venueDay(-1);
+    const groups = new Map();
+    const put = (key, ev) => { if (!groups.has(key)) groups.set(key, []); groups.get(key).push(ev); };
+    for (const e of list) {
+      const k = evDayKey(e);
+      if (e.phase === "live" || e.phase === "starting" || k === today) put("today", e);
+      else if (k > today) put("upcoming", e);
+      else put(k, e);
+    }
+    const dated = [...groups.keys()].filter((k) => k !== "today" && k !== "upcoming").sort().reverse();
+    let order = [groups.has("today") ? "today" : null, groups.has("upcoming") ? "upcoming" : null, ...dated].filter(Boolean);
+    if (oldest) order = order.reverse();
+    for (const key of order) {
+      const evs = groups.get(key).slice().sort((a, b) => (key === "upcoming" ? evSortTime(a) - evSortTime(b) : evSortTime(b) - evSortTime(a)) * (oldest ? -1 : 1));
+      if (key === "today") evs.sort((a, b) => (["live", "starting"].includes(b.phase) ? 1 : 0) - (["live", "starting"].includes(a.phase) ? 1 : 0));
+      let over, title;
+      if (key === "today") { over = "Today"; title = fmtVDayLong(today); }
+      else if (key === "upcoming") { over = "Upcoming"; title = "Scheduled events"; }
+      else if (key === yesterday) { over = "Yesterday"; title = fmtVDayLong(key); }
+      else { over = fmtVWeekday(key); title = fmtVDate(key); }
+      body.append(h("section", { class: "date-group", "aria-label": `${over}, ${title}` },
+        h("div", { class: "date-head" }, h("div", null, h("p", { class: "overline" }, over), h("h2", null, title)), h("span", { class: "count" }, plural(evs.length, "event"))),
+        h("div", { class: "event-grid" }, evs.map(eventCard))));
+    }
+  }
   if (S.loaded) draw();
   loadEvents().then(draw);
-  every(10000, () => loadEvents().then(draw));
+  if (S.setupCams === null) api("/api/camera-setup").then((d) => { S.setupCams = d.cameras.filter((c) => c.enabled).length; if (!S.events.length) draw(); }).catch(() => {});
+  every(10000, () => { if (!openMenuEl) loadEvents().then(draw); });
 }
-function skeletonRows(n) { return Array.from({ length: n }, () => h("div", { class: "card skel", style: "height:84px" })); }
-function eventRow(ev) {
-  const running = ev.status === "running";
-  const today = ev.event_date === todayIso();
-  let camText;
-  if (running) {
-    const ids = Object.keys(S.live);
-    const online = ids.filter((id) => (S.live[id] || {}).status === "ONLINE").length;
-    camText = S.procOnline ? `${online} / ${ev.enabled_cameras}` : `0 / ${ev.enabled_cameras}`;
-  } else camText = String(ev.enabled_cameras ?? ev.cameras);
-  return h("article", { class: `card event-row${today ? " today" : ""}${running ? " running" : ""}` },
-    h("div", null,
-      h("h2", null, h("a", { href: `#/e/${enc(ev.slug)}/overview` }, ev.name)),
-      h("p", { class: "who" }, h("span", null, ev.host || "No host"), h("span", { class: "muted" }, "·"),
-        today ? h("span", { class: "today-tag" }, "Today") : h("span", null, fmtDay(ev.event_date)))),
-    h("div", { class: "event-stats" },
+function skeletonCard() {
+  return h("div", { class: "ev-card skel-card", "aria-hidden": "true" }, h("div", { class: "ev-cover" }),
+    h("div", { class: "ev-body" }, h("div", { class: "skel-line", style: "width:30%" }), h("div", { class: "skel-line", style: "width:75%;height:26px;margin:6px 0" }), h("div", { class: "skel-line", style: "width:55%" })),
+    h("div", { class: "ev-stats" }, h("div", null, h("div", { class: "skel-line", style: "width:50%" })), h("div", null, h("div", { class: "skel-line", style: "width:50%" })), h("div", null, h("div", { class: "skel-line", style: "width:50%" }))));
+}
+function cameraFigure(ev) {
+  if (ev.status === "running") {
+    const online = Object.values(S.live).filter((c) => c.status === "ONLINE").length;
+    const n = ev.enabled_cameras;
+    return [h("b", null, h("span", { class: `dot ${S.procOnline && online ? "on" : "off"}`, "aria-hidden": "true" }), `${S.procOnline ? Math.min(online, n) : 0}/${n}`), "Cameras online"];
+  }
+  return [h("b", null, String(ev.enabled_cameras ?? ev.cameras)), ev.enabled_cameras === 1 ? "Camera" : "Cameras"];
+}
+function eventCard(ev) {
+  const href = `#/e/${enc(ev.slug)}/overview`;
+  const menuBtn = h("button", { type: "button", class: "ev-menu-btn", "aria-label": `More actions for ${ev.name}`, "aria-haspopup": "menu", "aria-expanded": "false" }, icon("more"));
+  menuBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); showMenu(menuBtn, eventMenuItems(ev)); };
+  const [camB, camLabel] = cameraFigure(ev);
+  let note = null;
+  if (ev.phase === "scheduled" && ev.starts_at) note = ev.phase_note || `Starts automatically ${fmtAgoUntil(ev.starts_at)}`;
+  else if (ev.phase === "missed") note = "Didn’t run: the computer was off during the scheduled time";
+  else if (ev.phase === "error") note = ev.phase_note;
+  return h("article", { class: "ev-card" },
+    h("div", { class: "ev-cover" }, ev.cover ? coverImg(ev, "card", { loading: "lazy" }) : placeholder(ev), phaseChip(ev), menuBtn),
+    h("div", { class: "ev-body" },
+      h("p", { class: "ev-type" }, ev.event_type_label || "Event"),
+      h("h3", { class: "ev-name" }, h("a", { href }, ev.name)),
+      h("p", { class: "ev-when" }, whenText(ev)),
+      note ? h("p", { class: "ev-note" }, note) : null),
+    h("div", { class: "ev-stats" },
       h("div", null, h("b", null, fmtNum(ev.guests)), h("span", null, "Unique guests")),
-      h("div", null, h("b", null, fmtNum(ev.entries)), h("span", null, "Confirmed entries")),
-      h("div", null, h("b", null, camText), h("span", null, running ? "Cameras online" : "Cameras"))),
-    h("div", { class: "row-actions" }, chip(ev.status), startStopButton(ev, true)));
+      h("div", null, h("b", null, fmtNum(ev.entries)), h("span", null, "Entries")),
+      h("div", null, camB, h("span", null, camLabel))));
 }
-function startStopButton(ev, small) {
+function fmtAgoUntil(t) {
+  const s = t - Date.now() / 1000;
+  if (s <= 60) return "any moment now";
+  if (s < 3600) return `in ${Math.round(s / 60)} min`;
+  if (s < 86400 && dayKey(t) === venueToday()) return `today at ${fmtVTime(t)}`;
+  return `on ${fmtVDay(t)} at ${fmtVTime(t)}`;
+}
+function eventMenuItems(ev) {
+  const base = `#/e/${enc(ev.slug)}`;
   const running = ev.status === "running";
-  const b = h("button", { type: "button", class: `btn${small ? " small" : ""}${running ? " danger-quiet" : ""}` }, running ? "Stop" : "Start");
-  if (!small) b.textContent = running ? "Stop event" : "Start event";
-  b.onclick = async () => {
-    if (running) {
-      const ok = await confirmDialog({ title: `Stop “${ev.name}”?`, body: "Cameras disconnect and counting stops. Guests, photos and totals are kept, and you can start the event again later.", ok: "Stop event", danger: true });
-      if (!ok) return;
-    } else if (S.running && S.running !== ev.slug) {
-      const other = evBySlug(S.running);
-      const ok = await confirmDialog({ title: `Start “${ev.name}”?`, body: `Only one event runs at a time, so “${other ? other.name : S.running}” will be stopped first. Its guests and photos are kept.`, ok: "Stop the other and start" });
-      if (!ok) return;
-    }
-    b.disabled = true; b.textContent = running ? "Stopping…" : "Starting…";
-    try { await post(`/api/event-registry/${enc(ev.slug)}/${running ? "stop" : "start"}`); toast(running ? "Event stopped" : "Event started: cameras connect within a few seconds"); }
-    catch (e) { toast(e.message); }
-    await loadEvents(); route();
-  };
-  return b;
+  return [
+    { label: "Open Event", icon: "open", href: `${base}/overview` },
+    { label: "Event Settings", icon: "settings", href: `${base}/settings` },
+    running ? { label: "End Event Now", icon: "stop", run: () => startStop(ev) } : { label: "Start Event Now", icon: "play", run: () => startStop(ev) },
+    "-",
+    { label: "Delete Event…", icon: "trash", danger: true, run: () => deleteEvent(ev) },
+  ];
+}
+async function startStop(ev, btn) {
+  const running = ev.status === "running";
+  if (running) {
+    const ok = await confirmDialog({ title: `End “${ev.name}” now?`, body: [ev.ends_at && ev.ends_at > Date.now() / 1000 ? `It is scheduled to end at ${fmtVTime(ev.ends_at)}. Ending it now stops the cameras and counting.` : "The cameras disconnect and counting stops.", "Guests, photos and totals are kept."], ok: "End Event", danger: true });
+    if (!ok) return;
+  } else {
+    const other = S.running && S.running !== ev.slug ? evBySlug(S.running) : null;
+    const body = [];
+    if (other) body.push(`Only one event runs at a time, so “${other.name}” will end first. Its guests and photos are kept.`);
+    if (ev.phase === "scheduled" && ev.starts_at > Date.now() / 1000) body.push(`It is scheduled to start ${fmtAgoUntil(ev.starts_at)}. Starting now begins counting straight away${ev.ends_at ? `; it still ends at ${fmtVTime(ev.ends_at)}` : ""}.`);
+    else if (ev.ends_at && ev.ends_at <= Date.now() / 1000) body.push("Its scheduled end time has passed, so it will keep running until you end it.");
+    else body.push("The event’s cameras connect within a few seconds.");
+    const ok = await confirmDialog({ title: `Start “${ev.name}” now?`, body, ok: other ? "End the Other and Start" : "Start Event" });
+    if (!ok) return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = running ? "Ending…" : "Starting…"; }
+  try { await post(`/api/event-registry/${enc(ev.slug)}/${running ? "stop" : "start"}`); toast(running ? "Event ended. Totals are kept." : "Event starting: cameras connect within a few seconds"); }
+  catch (e) { toast(e.message); }
+  await loadEvents(); lastRouteKey = ""; route();
+}
+async function deleteEvent(ev) {
+  const items = ["Event details and schedule", "The event cover photograph", "The event’s camera assignments", "All guest profiles (People)", "All guest photographs",
+    "Zone visit history and entries/exits", "Unmatched observations and review items", "Activity and schedule records", "Event settings and exports"];
+  const ok = await confirmDialog({
+    title: "Delete Event?",
+    body: [h("p", null, h("b", null, ev.name), ev.status === "running" ? " is live now. It will be ended first, then deleted." : " will be deleted permanently. This can’t be undone."),
+      h("p", { style: "margin-top:12px" }, "This permanently deletes:"), h("ul", null, items.map((t) => h("li", null, t))),
+      h("p", { style: "margin-top:12px" }, "Camera Setup and other events are not affected.")],
+    ok: "Delete Event", danger: true, typeWord: ev.name, typeLabel: "Type the event name to confirm",
+  });
+  if (!ok) return;
+  toast(`Deleting “${ev.name}”…`);
+  try {
+    const r = await api(`/api/event-registry/${enc(ev.slug)}`, { method: "DELETE", body: JSON.stringify({ confirm: ev.name }) });
+    toast(r.files_pending ? `“${ev.name}” deleted. A few files were in use and will be removed shortly.` : `“${ev.name}” deleted`);
+  } catch (e) { toast(`Not deleted: ${e.message}`); return; }
+  await loadEvents();
+  if (S.view && S.view.level === "event") location.hash = "#/events"; else { lastRouteKey = ""; route(); }
 }
 
-/* create event */
-let eventRequestId = null;
+function skeletonRows(n) { return Array.from({ length: n }, () => h("div", { class: "card skel", style: "height:84px" })); }
+
+/* ==================================================== CREATE EVENT WIZARD */
+/* Two steps: 01 Event Details, 02 Event Photo (optional). Nothing is saved
+ * until Create Event; the details stay in memory while the dialog is closed
+ * (X or Esc), so Back, closing and reopening never lose anything. */
+const COVER_MAX_MB = 15;
+const COVER_TYPES = { "image/jpeg": "JPG", "image/png": "PNG", "image/webp": "WEBP" };
+const WZ = { step: 1, file: null, url: null, x: 50, y: 50, w: 0, h: 0, busy: false, requestId: null, prevStart: "", touched: false };
+const wz = $("wizard"), wf1 = $("wz-form-1"), wf2 = $("wz-form-2");
 function newRequestId() { const a = new Uint8Array(16); crypto.getRandomValues(a); return Array.from(a, (x) => x.toString(16).padStart(2, "0")).join(""); }
-async function openEventDialog() {
-  const f = $("event-form"); f.reset(); eventRequestId = null;
-  f.event_date.value = todayIso(); $("event-error").textContent = "";
-  $("event-create").disabled = false; $("event-create").textContent = "Create event";
-  $("event-cams-note").textContent = "Use the cameras from Camera Setup";
-  $("event-dialog").showModal(); f.name.focus();
-  try {
-    const d = await api("/api/camera-setup");
-    const n = d.cameras.filter((c) => c.enabled).length;
-    $("event-cams-note").textContent = n ? `Use the ${plural(n, "enabled camera")} from Camera Setup` : "Use the cameras from Camera Setup (none enabled yet)";
-  } catch (e) { /* keep the generic text */ }
+wf1.event_type.append(...EVENT_TYPES.map((t) => h("option", { value: t }, t)));
+$("wz-types").textContent = `JPG, PNG or WEBP supported · up to ${COVER_MAX_MB} MB`;
+
+/* Venue wall-clock date/time <-> epoch seconds (works for any IANA zone). */
+function tzOffsetMin(t) {
+  const p = Object.fromEntries(tzFmt("parts", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
+    .formatToParts(new Date(t * 1000)).map((x) => [x.type, x.value]));
+  return (Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) / 1000 - Math.floor(t)) / 60;
 }
-for (const inp of $("event-form").querySelectorAll("input")) inp.addEventListener("input", () => { eventRequestId = null; });
-$("event-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const f = $("event-form"), btn = $("event-create"), err = $("event-error");
-  if (btn.disabled) return;
-  const body = { name: f.name.value.trim(), host: f.host.value.trim(), event_date: f.event_date.value || null, use_saved_cameras: f.use_saved_cameras.checked };
-  err.textContent = "";
-  if (!body.name) { err.textContent = "Enter the event name."; f.name.focus(); return; }
-  if (!body.host) { err.textContent = "Enter the host."; f.host.focus(); return; }
-  eventRequestId = eventRequestId || newRequestId();   // retries never make two events
-  body.request_id = eventRequestId;
-  btn.disabled = true; btn.textContent = "Creating…";
-  try {
-    const ev = await post("/api/event-registry", body);
-    $("event-dialog").close(); await loadEvents();
-    location.hash = `#/e/${enc(ev.slug)}/overview`;
-  } catch (x) { err.textContent = x.message; btn.disabled = false; btn.textContent = "Create event"; }
+function venueEpoch(day, clock) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day || "") || !/^\d{2}:\d{2}/.test(clock || "")) return null;
+  const [y, m, d] = day.split("-").map(Number), [hh, mm] = clock.split(":").map(Number);
+  const wall = Date.UTC(y, m - 1, d, hh, mm) / 1000;
+  let t = wall - tzOffsetMin(wall) * 60;
+  t = wall - tzOffsetMin(t) * 60;
+  return t;
+}
+const venueClock = (t) => tzFmt("hm", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(t * 1000));
+function fmtDuration(s) {
+  const m = Math.round(s / 60), d = Math.floor(m / 1440), hr = Math.floor((m % 1440) / 60), mi = m % 60;
+  return [d ? plural(d, "day") : "", hr ? `${hr} h` : "", mi ? `${mi} min` : ""].filter(Boolean).join(" ") || "0 min";
+}
+
+function wzDefaults() {
+  const now = Date.now() / 1000;
+  // This evening at 6 pm, or tomorrow evening once 6 pm has passed (venue time).
+  let day = venueToday();
+  if (venueClock(now) >= "17:00") day = venueDay(1);
+  wf1.start_date.value = day; wf1.start_time.value = "18:00";
+  wf1.end_date.value = day; wf1.end_time.value = "23:30";
+  WZ.prevStart = day;
+}
+function wzDirty() {
+  return !!(wf1.name.value.trim() || wf1.host.value.trim() || wf1.event_type.value || WZ.file || WZ.touched);
+}
+function wzReset() {
+  wf1.reset(); wf2.reset(); clearPhoto();
+  for (const el of wf1.querySelectorAll(".err")) el.textContent = "";
+  for (const el of wf1.querySelectorAll("[aria-invalid]")) el.removeAttribute("aria-invalid");
+  $("wz-other-wrap").hidden = true; $("wz-error").textContent = "";
+  WZ.requestId = null; WZ.touched = false;
+  wzDefaults(); wzSummary(); wzStep(1, false);
+}
+function openWizard() {
+  closeMenu();
+  if (wz.open) return;
+  const resume = wzDirty();
+  if (!resume) wzReset();
+  $("wz-draft").hidden = !resume;
+  wz.showModal();
+  wzStep(WZ.step, false);
+  (WZ.step === 1 ? wf1.name : $("wz-title-2")).focus();
+  api("/api/camera-setup").then((d) => { S.setupCams = d.cameras.filter((c) => c.enabled).length; wzSummary(); }).catch(() => {});
+}
+function wzStep(n, animate = true) {
+  const back = n < WZ.step;
+  WZ.step = n;
+  wf1.hidden = n !== 1; wf2.hidden = n !== 2;
+  const shown = n === 1 ? wf1 : wf2;
+  shown.classList.remove("in", "back");
+  if (animate) { void shown.offsetWidth; shown.classList.add(back ? "back" : "in"); }
+  $("wz-s1").toggleAttribute("aria-current", n === 1); if (n === 1) $("wz-s1").setAttribute("aria-current", "step");
+  $("wz-s2").toggleAttribute("aria-current", n === 2); if (n === 2) $("wz-s2").setAttribute("aria-current", "step");
+  $("wz-s1").classList.toggle("done", n === 2);
+  $("wz-bar").classList.toggle("on", n === 2);
+  $("wz-cancel").hidden = n !== 1; $("wz-next").hidden = n !== 1;
+  $("wz-back").hidden = n !== 2; $("wz-skip").hidden = n !== 2; $("wz-create").hidden = n !== 2;
+  wz.setAttribute("aria-labelledby", n === 1 ? "wz-title" : "wz-title-2");
+  $("wz-error").textContent = "";
+  $("wz-body").scrollTop = 0;
+}
+
+/* ---- step 1: details */
+function wzValues() {
+  const v = {};
+  for (const k of ["name", "host", "start_date", "start_time", "end_date", "end_time", "event_type", "event_type_other"]) v[k] = (wf1[k].value || "").trim();
+  v.name = v.name.replace(/\s+/g, " "); v.host = v.host.replace(/\s+/g, " ");
+  if (v.event_type !== "Other") v.event_type_other = "";
+  return v;
+}
+function wzCheck(v) {
+  const e = {};
+  if (!v.name) e.name = "Give the event a name.";
+  else if (v.name.length < 2) e.name = "The name needs at least 2 characters.";
+  if (!v.host) e.host = "Add who the event is for, for example the family’s name.";
+  const s = venueEpoch(v.start_date, v.start_time), t = venueEpoch(v.end_date, v.end_time);
+  if (s === null) e.start = "Choose the start date and time.";
+  if (t === null) e.end = "Choose the end date and time.";
+  if (s !== null && t !== null) {
+    if (t <= s) e.end = "The end must be later than the start.";
+    else if (t - s > 14 * 86400) e.end = "An event can last at most 14 days.";
+    else if (t <= Date.now() / 1000) e.end = "This end time has already passed. Choose a later end.";
+  }
+  if (!v.event_type) e.type = "Choose the type of event.";
+  else if (v.event_type === "Other" && !v.event_type_other) e.other = "Describe the event in a few words.";
+  return { errors: e, start: s, end: t };
+}
+const ERR_FIELDS = { name: ["name"], host: ["host"], start: ["start_date", "start_time"], end: ["end_date", "end_time"], type: ["event_type"], other: ["event_type_other"] };
+function wzShowErrors(errors, only = null) {
+  for (const [key, fields] of Object.entries(ERR_FIELDS)) {
+    if (only && !only.includes(key)) continue;
+    $(`err-${key}`).textContent = errors[key] || "";
+    for (const f of fields) { if (errors[key]) wf1[f].setAttribute("aria-invalid", "true"); else wf1[f].removeAttribute("aria-invalid"); }
+  }
+}
+function wzSummary() {
+  const box = $("wz-summary");
+  const { start, end } = wzCheck(wzValues());
+  if (start === null || end === null || end <= start) { box.hidden = true; return; }
+  const now = Date.now() / 1000;
+  const sameDay = dayKey(start) === dayKey(end);
+  const n = S.setupCams;
+  const cams = n === null ? "the enabled cameras from Camera Setup" : n ? `your ${plural(n, "enabled camera")} from Camera Setup` : "no cameras yet (add them in Camera Setup before it starts)";
+  box.hidden = false; box.innerHTML = "";
+  box.append(icon("clock"), h("p", null,
+    start <= now && end > now ? h("b", null, "Starts as soon as it’s created") : h("b", null, `Starts ${fmtVDay(start)} at ${fmtVTime(start)}`),
+    `, ends ${sameDay ? "" : `${fmtVDay(end)} `}at ${fmtVTime(end)} (${fmtDuration(end - start)}, ${tzShort()}). It uses ${cams}.`));
+}
+wf1.addEventListener("input", (e) => {
+  WZ.touched = true;
+  const name = e.target.name;
+  if (name === "start_date") {   // the end date follows the start date
+    const sd = wf1.start_date.value;
+    if (sd && (!wf1.end_date.value || wf1.end_date.value === WZ.prevStart || wf1.end_date.value < sd)) wf1.end_date.value = sd;
+    WZ.prevStart = sd;
+  }
+  if (name === "event_type") {
+    const other = wf1.event_type.value === "Other";
+    $("wz-other-wrap").hidden = !other;
+    if (other) setTimeout(() => wf1.event_type_other.focus(), 0);
+  }
+  // Clear an error as soon as the field is corrected.
+  const key = Object.keys(ERR_FIELDS).find((k) => ERR_FIELDS[k].includes(name));
+  if (key && $(`err-${key}`).textContent) {
+    const { errors } = wzCheck(wzValues());
+    wzShowErrors(errors, key === "start" || key === "end" ? ["start", "end"] : [key]);
+  }
+  wzSummary();
 });
+wf1.addEventListener("change", (e) => { if (e.target.name === "event_type") wf1.dispatchEvent(new Event("input")); });
+wf1.addEventListener("submit", (e) => { e.preventDefault(); wzContinue(); });
+function wzContinue() {
+  const { errors } = wzCheck(wzValues());
+  wzShowErrors(errors);
+  const first = Object.keys(ERR_FIELDS).find((k) => errors[k]);
+  if (first) { wf1[ERR_FIELDS[first][0]].focus(); return; }
+  wzStep(2);
+  $("wz-title-2").focus();
+}
+$("wz-next").onclick = wzContinue;
+$("wz-back").onclick = () => { wzStep(1); wf1.name.focus(); };
+$("wz-close").onclick = () => wz.close();
+$("wz-reset").onclick = () => { wzReset(); $("wz-draft").hidden = true; wf1.name.focus(); };
+$("wz-cancel").onclick = async () => {
+  if (wzDirty()) {
+    wz.close();
+    const ok = await confirmDialog({ title: "Discard this event?", body: "The details you entered will be cleared. Nothing has been saved yet.", ok: "Discard", danger: true });
+    if (!ok) { openWizard(); return; }
+  } else wz.close();
+  wzReset();
+};
+wz.addEventListener("close", () => { if (!WZ.busy) $("wz-error").textContent = ""; });
+wz.addEventListener("cancel", (e) => { if (WZ.busy) e.preventDefault(); });
+
+/* ---- step 2: photo */
+const drop = $("wz-drop"), fileIn = $("wz-file");
+function uploadError(text) { $("wz-upload-error").textContent = text || ""; drop.classList.toggle("bad", !!text); }
+async function sniffType(file) {
+  const b = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (String.fromCharCode(...b.slice(0, 4)) === "RIFF" && String.fromCharCode(...b.slice(8, 12)) === "WEBP") return "image/webp";
+  return null;
+}
+function decodeSize(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve([img.naturalWidth, img.naturalHeight]);
+    img.onerror = () => reject(new Error("decode"));
+    img.src = url;
+  });
+}
+async function takeFile(file) {
+  uploadError("");
+  if (!file) return;
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  if (!["jpg", "jpeg", "png", "webp"].includes(ext) && !COVER_TYPES[file.type]) { uploadError(`“${file.name}” isn’t a JPG, PNG or WEBP photo. Choose a different file.`); return; }
+  if (file.size === 0) { uploadError("This file is empty. Choose a different photo."); return; }
+  if (file.size > COVER_MAX_MB * 1024 * 1024) { uploadError(`This photo is ${(file.size / 1048576).toFixed(1)} MB. The limit is ${COVER_MAX_MB} MB; export a smaller copy and try again.`); return; }
+  const real = await sniffType(file);
+  if (!real) { uploadError(`“${file.name}” isn’t a real JPG, PNG or WEBP image (the file’s contents don’t match). Choose a different photo.`); return; }
+  const url = URL.createObjectURL(file);
+  let w, hgt;
+  try { [w, hgt] = await decodeSize(url); } catch (e) { URL.revokeObjectURL(url); uploadError("This photo couldn’t be opened. It may be damaged; choose a different one."); return; }
+  if (Math.min(w, hgt) < 200) { URL.revokeObjectURL(url); uploadError(`This photo is only ${w}×${hgt} pixels. Choose one at least 200 pixels on each side.`); return; }
+  clearPhoto();
+  Object.assign(WZ, { file, url, w, h: hgt, x: 50, y: 50, mime: real });
+  $("wz-img").src = url; placeFocus();
+  $("wz-fname").textContent = file.name;
+  $("wz-fmeta").textContent = `${COVER_TYPES[real]} · ${w}×${hgt} · ${file.size < 1048576 ? `${Math.max(1, Math.round(file.size / 1024))} KB` : `${(file.size / 1048576).toFixed(1)} MB`}`;
+  drop.hidden = true; $("wz-preview").hidden = false;
+  $("wz-frame").focus();
+}
+function clearPhoto() {
+  if (WZ.url) URL.revokeObjectURL(WZ.url);
+  Object.assign(WZ, { file: null, url: null, x: 50, y: 50, w: 0, h: 0 });
+  $("wz-img").removeAttribute("src");
+  $("wz-preview").hidden = true; drop.hidden = false; fileIn.value = ""; uploadError("");
+}
+function placeFocus() { $("wz-img").style.objectPosition = `${WZ.x}% ${WZ.y}%`; }
+fileIn.addEventListener("change", () => takeFile(fileIn.files[0]));
+$("wz-choose").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileIn.click(); } });
+$("wz-choose").addEventListener("click", (e) => { e.preventDefault(); fileIn.click(); });
+for (const t of ["dragenter", "dragover"]) drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); });
+for (const t of ["dragleave", "dragend"]) drop.addEventListener(t, (e) => { if (!drop.contains(e.relatedTarget)) drop.classList.remove("over"); });
+drop.addEventListener("drop", (e) => {
+  e.preventDefault(); drop.classList.remove("over");
+  const files = [...(e.dataTransfer?.files || [])];
+  if (files.length > 1) { uploadError("Drop one photo at a time."); return; }
+  takeFile(files[0]);
+});
+// A photo dropped anywhere else in the dialog must not open in the browser tab.
+wz.addEventListener("dragover", (e) => e.preventDefault());
+wz.addEventListener("drop", (e) => { e.preventDefault(); if (WZ.step === 2 && !drop.contains(e.target)) takeFile((e.dataTransfer?.files || [])[0]); });
+$("wz-replace").onclick = () => fileIn.click();
+$("wz-remove").onclick = () => { clearPhoto(); $("wz-choose").focus(); };
+/* Framing: drag the photo (or use the arrow keys) to choose what the 3:2 card shows. */
+function framer(frame, get, set, done) {
+  let drag = null;
+  frame.addEventListener("pointerdown", (e) => {
+    const img = frame.querySelector("img"); if (!img || !img.getAttribute("src")) return;
+    e.preventDefault(); frame.setPointerCapture(e.pointerId);
+    const r = frame.getBoundingClientRect(), [x, y] = get();
+    // How far the image overflows the frame (object-fit: cover), in pixels.
+    const iw = img.naturalWidth || 3, ih = img.naturalHeight || 2;
+    const scale = Math.max(r.width / iw, r.height / ih);
+    drag = { sx: e.clientX, sy: e.clientY, x, y, ox: Math.max(1, iw * scale - r.width), oy: Math.max(1, ih * scale - r.height) };
+    frame.classList.add("dragging");
+  });
+  frame.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const clamp = (v) => Math.round(Math.min(100, Math.max(0, v)));
+    set(clamp(drag.x - ((e.clientX - drag.sx) / drag.ox) * 100), clamp(drag.y - ((e.clientY - drag.sy) / drag.oy) * 100));
+  });
+  const end = () => { if (!drag) return; drag = null; frame.classList.remove("dragging"); done && done(); };
+  frame.addEventListener("pointerup", end); frame.addEventListener("pointercancel", end);
+  frame.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 10 : 2, [x, y] = get();
+    const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    set(Math.min(100, Math.max(0, x + d[0])), Math.min(100, Math.max(0, y + d[1])));
+    clearTimeout(frame._t); frame._t = setTimeout(() => done && done(), 500);
+  });
+}
+framer($("wz-frame"), () => [WZ.x, WZ.y], (x, y) => { WZ.x = x; WZ.y = y; placeFocus(); });
+wf2.addEventListener("submit", (e) => e.preventDefault());
+
+/* ---- create */
+async function uploadCover(slug, file, x, y) {
+  const r = await fetch(`/api/events/${enc(slug)}/cover?x=${x}&y=${y}`, { method: "PUT", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
+  if (!r.ok) {
+    let msg = r.status === 413 ? `The photo is larger than ${COVER_MAX_MB} MB` : r.statusText || `Error ${r.status}`;
+    try { const d = await r.json(); if (typeof d.detail === "string") msg = d.detail; } catch (e) { /* not json */ }
+    throw new Error(msg);
+  }
+  return r.json();
+}
+async function wzCreate(withPhoto) {
+  if (WZ.busy) return;
+  const v = wzValues();
+  const { errors } = wzCheck(v);
+  if (Object.keys(errors).length) { wzStep(1); wzShowErrors(errors); const k = Object.keys(ERR_FIELDS).find((x) => errors[x]); wf1[ERR_FIELDS[k][0]].focus(); return; }
+  const btn = withPhoto ? $("wz-create") : $("wz-skip");
+  const label = btn.textContent;
+  WZ.busy = true; wz.classList.add("busy");
+  for (const b of ["wz-create", "wz-skip", "wz-back"]) $(b).disabled = true;
+  btn.textContent = "Creating…"; $("wz-error").textContent = "";
+  WZ.requestId = WZ.requestId || newRequestId();
+  let ev;
+  try {
+    ev = await post("/api/event-registry", { ...v, event_type_other: v.event_type_other || null, event_date: v.start_date, request_id: WZ.requestId });
+  } catch (e) {
+    $("wz-error").textContent = `The event wasn’t created: ${e.message}`;
+    WZ.busy = false; wz.classList.remove("busy");
+    for (const b of ["wz-create", "wz-skip", "wz-back"]) $(b).disabled = false;
+    btn.textContent = label;
+    return;
+  }
+  let photoNote = "";
+  if (withPhoto && WZ.file) {
+    btn.textContent = "Saving photo…";
+    try { await uploadCover(ev.slug, WZ.file, WZ.x, WZ.y); }
+    catch (e) { photoNote = ` The photo wasn’t saved (${e.message}); add it again in Event Settings.`; }
+  }
+  WZ.busy = false; wz.classList.remove("busy");
+  for (const b of ["wz-create", "wz-skip", "wz-back"]) $(b).disabled = false;
+  btn.textContent = label;
+  wz.close(); wzReset();
+  await loadEvents();
+  const fresh = evBySlug(ev.slug) || ev;
+  const when = fresh.phase === "scheduled" && fresh.starts_at ? `Starts automatically ${fmtAgoUntil(fresh.starts_at)}.` : "It starts within a few seconds.";
+  toast(`“${fresh.name}” created. ${when}${photoNote}`);
+  location.hash = `#/e/${enc(ev.slug)}/overview`;
+}
+$("wz-create").onclick = () => wzCreate(true);
+$("wz-skip").onclick = () => wzCreate(false);
 
 /* ========================================================== CAMERA SETUP */
 function renderCameraSetup(main) {
@@ -440,6 +959,13 @@ function setupRow(c, i, all, reload) {
     h("div", { class: "row-actions" },
       toggle, testBtn,
       h("button", { type: "button", class: "btn small", onclick: () => openCameraDialog({ mode: "setup", cam: c, onSaved: reload }) }, "Edit"),
+      h("button", { type: "button", class: "btn small danger-quiet", onclick: async () => {
+        const ok = await confirmDialog({ title: `Delete ${c.name}?`, body: ["It is removed from Camera Setup, so new events won’t use it.",
+          usedBy ? `The ${plural(usedBy, "event")} that already use it keep their own copy.` : "No event uses it yet."], ok: "Delete Camera", danger: true });
+        if (!ok) return;
+        try { await api(`/api/camera-setup/${enc(c.id)}`, { method: "DELETE" }); toast(`${c.name} deleted from Camera Setup`); } catch (x) { toast(x.message); }
+        reload();
+      } }, "Delete"),
       h("span", { class: "order-btns" },
         h("button", { type: "button", "aria-label": `Move ${c.name} up`, disabled: i === 0, onclick: () => move(-1) }, "▲"),
         h("button", { type: "button", "aria-label": `Move ${c.name} down`, disabled: i === all.length - 1, onclick: () => move(1) }, "▼"))));
@@ -471,6 +997,9 @@ function renderSettings(main) {
     h("div", { class: "block" }, themeSeg),
     h("div", { class: "label-col" }, h("h2", null, "Overview number"), h("p", null, "The large figure on each event’s overview.")),
     h("div", { class: "block" }, countSeg, h("p", { class: "hint" }, "Unique guests counts each person once. Total entries counts someone who leaves and comes back again.")),
+    h("div", { class: "label-col" }, h("h2", null, "Venue time"), h("p", null, "Event schedules and dates use this time zone.")),
+    h("div", { class: "block" }, h("p", { style: "font-size:17px" }, h("b", { style: "font-weight:600" }, S.tz.replace("_", " ")), ` (${tzShort()}), now ${fmtVTime(Date.now() / 1000)}`),
+      h("p", { class: "hint" }, "Change it with VENUE_TIMEZONE in the .env file, then restart. Events keep the time zone they were created with.")),
     h("div", { class: "label-col" }, h("h2", null, "Privacy")),
     h("div", { class: "block prose" },
       h("p", null, "Guests are told apart by body appearance only (clothing, build). There is no face recognition and no names or contact details are stored."),
@@ -491,38 +1020,64 @@ function renderSettings(main) {
 }
 
 /* =========================================================== EVENT VIEWS */
+const EVENT_TABS = [["overview", "Overview"], ["live", "Live Cameras"], ["people", "People"], ["activity", "Activity"], ["settings", "Event Settings"]];
 async function renderEventView(main, r) {
   if (!S.loaded) await loadEvents();
   const ev = evBySlug(r.slug);
   const page = h("div", { class: `page${r.page === "live" ? " full" : ""}` });
   main.append(page);
   if (!ev) {
-    page.append(h("div", { class: "card empty" }, h("h2", null, "Event not found"), h("p", null, `There is no event with the ID ${r.slug}.`), h("a", { class: "btn", href: "#/events" }, "All events")));
+    page.append(h("a", { class: "back-link", href: "#/events" }, icon("back"), "Events"),
+      h("div", { class: "card empty" }, h("h2", null, "Event not found"), h("p", null, "This event doesn’t exist or was deleted."), h("a", { class: "btn", href: "#/events" }, "Back to Events")));
     return;
   }
-  page.append(eventHeader(ev));
+  page.append(eventHeader(ev, r));
   try { const d = await api(`/api/cameras?event=${enc(ev.slug)}`); S.eventCams = d.cameras; setProcessor(d.processor_online || S.procOnline); }
   catch (e) { S.eventCams = []; }
   if (S.view !== r) return;   // navigated away while loading
-  const body = h("div", { class: "stack" });
+  const body = h("div", { class: "stack", id: "event-body", role: "tabpanel", "aria-label": (EVENT_TABS.find((t) => t[0] === r.page) || [])[1] });
   page.append(body);
   ({ overview: renderOverview, live: renderLive, people: renderPeople, activity: renderActivity, settings: renderEventSettings })[r.page](body, ev, r);
 }
-function eventHeader(ev) {
-  const meta = h("p", { class: "event-meta" },
-    h("span", null, ev.host || "No host"), h("span", { class: "sep" }, "·"),
-    h("span", null, fmtDay(ev.event_date)), h("span", { class: "sep" }, "·"),
-    h("span", null, "Event ID ", h("span", { class: "mono" }, ev.slug)));
-  const status = h("div", { class: "actions" }, chip(ev.status), startStopButton(ev, false));
+function eventHeader(ev, r) {
+  const base = `#/e/${enc(ev.slug)}`;
+  const running = ev.status === "running";
+  const act = h("button", { type: "button", class: `btn${running ? " danger-quiet" : " primary"}` }, icon(running ? "stop" : "play"), running ? "End Event Now" : "Start Event Now");
+  act.onclick = () => startStop(ev, act);
+  const pending = isRunning(ev.slug) ? S.summary.pending_review : null;
+  const tabs = h("nav", { class: "tabs", "aria-label": "Event sections" }, EVENT_TABS.map(([key, label]) =>
+    h("a", { href: `${base}/${key}`, "aria-current": r.page === key ? "page" : null }, label,
+      key === "people" && pending ? h("span", { class: "count", title: "Waiting for review" }, pending) : null)));
+  let note = null;
+  if (ev.phase === "scheduled" && ev.starts_at) note = `Starts automatically ${fmtAgoUntil(ev.starts_at)}`;
+  else if (running && ev.ends_at && ev.auto_end) note = ev.ends_at > Date.now() / 1000 ? `Ends automatically ${fmtAgoUntil(ev.ends_at)}` : "Ending now";
+  else if (running && !ev.auto_end) note = "Runs until you end it";
+  else if (ev.phase === "missed") note = "Didn’t run: the computer was off during the scheduled time. You can still start it now.";
+  else if (ev.phase === "error") note = ev.phase_note || "Something went wrong starting this event";
   return h("header", { class: "event-head" },
-    h("a", { class: "btn quiet small only-narrow", href: "#/events", style: "justify-self:start;margin-left:-10px" }, "← All events"),
-    h("div", { class: "event-head-top" }, h("div", null, h("h1", { class: "event-title" }, ev.name), meta), status));
+    h("a", { class: "back-link", href: "#/events" }, icon("back"), "Events"),
+    h("div", { class: "event-head-main" },
+      h("a", { class: "event-thumb", href: `${base}/settings`, title: ev.cover ? "Change the event photo" : "Add an event photo", "aria-label": ev.cover ? "Change the event photo" : "Add an event photo" },
+        ev.cover ? coverImg(ev, "card") : placeholder(ev, true)),
+      h("div", { style: "min-width:0" },
+        h("div", { class: "event-kicker" }, h("span", { class: "ev-type" }, ev.event_type_label || "Event"), phaseChip(ev)),
+        h("h1", { class: "event-title" }, ev.name),
+        h("p", { class: "event-meta" },
+          h("span", null, icon("clock"), ev.starts_at ? `${whenText(ev)} (${tzShort()})` : whenText(ev)),
+          ev.host ? h("span", null, icon("users"), ev.host) : null,
+          note ? h("span", { class: ev.phase === "error" || ev.phase === "missed" ? "bad-text" : "muted" }, note) : null)),
+      h("div", { class: "actions" }, act)),
+    tabs);
 }
 function notRunningBanner(ev, what) {
   if (ev.status === "running") return null;
-  return h("div", { class: "banner info" }, h("p", null, ev.status === "stopped"
-    ? `This event has stopped. ${what}`
-    : `This event hasn’t started yet. Start it when guests arrive; cameras connect within a few seconds.`), startStopButton(ev, true));
+  let text;
+  if (ev.status === "stopped") text = `This event has ended. ${what}`;
+  else if (ev.phase === "scheduled" && ev.starts_at) text = `This event starts automatically ${fmtAgoUntil(ev.starts_at)} and the cameras connect by themselves. You can also start it now.`;
+  else if (ev.phase === "missed") text = "This event didn’t run because the computer was off during its scheduled time. Start it now if guests are still arriving.";
+  else text = "This event hasn’t started yet. Start it when guests arrive; cameras connect within a few seconds.";
+  // Start Event Now is in the event header right above, so the banner only explains.
+  return h("div", { class: "banner info" }, h("p", null, text));
 }
 
 /* ------------------------------------------------------------- overview */
@@ -1082,6 +1637,7 @@ function renderActivity(body, ev) {
   }
   camSel.onchange = () => load(); typeSel.onchange = () => load(); more.onclick = () => load(true);
   load();
+  body.append(scheduleHistory(ev));
   if (isRunning(ev.slug)) onLive((m) => {
     for (const e of m.type === "update" ? m.events || [] : []) {
       if (!matches(e)) continue;
@@ -1091,20 +1647,120 @@ function renderActivity(body, ev) {
   });
 }
 
+/* Start/end history (event_schedule_log): who changed the event's phase and why. */
+const SCHEDULE_ACTIONS = { scheduled: "Scheduled", rescheduled: "Schedule changed", start: "Started", live: "Cameras processing", end: "Ended",
+  completed: "Completed", missed: "Missed", error: "Error", waiting: "Waiting" };
+function scheduleHistory(ev) {
+  const list = h("ol", { class: "plain schedule-log" }, h("li", null, h("time", null, ""), h("span", { class: "muted" }, "Loading…")));
+  api(`/api/event-registry/${enc(ev.slug)}/schedule-log`).then((d) => {
+    list.innerHTML = "";
+    if (!d.log.length) list.append(h("li", null, h("time", null, ""), h("span", { class: "muted" }, "No start or end recorded yet.")));
+    for (const x of d.log) {
+      const who = x.actor === "scheduler" ? "automatically" : x.actor === "host" ? "" : "by hand";
+      list.append(h("li", null, h("time", { datetime: new Date(x.at * 1000).toISOString() }, `${fmtVDay(x.at)}, ${fmtVTime(x.at)}`),
+        h("span", null, h("b", { style: "font-weight:600" }, SCHEDULE_ACTIONS[x.action] || x.action), who ? ` ${who}` : "", x.note ? h("span", { class: "muted" }, ` · ${x.note}`) : null)));
+    }
+  }).catch((e) => { list.innerHTML = ""; list.append(h("li", null, h("time", null, ""), h("span", { class: "bad-text" }, e.message))); });
+  return h("section", { class: "section" },
+    h("div", { class: "section-head" }, h("h2", null, "Start and end history"), h("p", null, `Venue time, ${tzShort()}`)),
+    h("div", { class: "card", style: "padding:4px var(--s5)" }, list));
+}
+
 /* ---------------------------------------------------------- event settings */
-function renderEventSettings(body, ev) {
+function detailsForm(ev) {
+  const running = ev.status === "running";
   const f = h("form", { class: "block", novalidate: true });
   const err = h("p", { class: "form-error", role: "alert" });
+  const sl = ev.starts_local || {}, el = ev.ends_local || {};
+  const typeSel = h("select", { name: "event_type" }, h("option", { value: "" }, "Choose a type…"), EVENT_TYPES.map((t) => h("option", { value: t }, t)));
+  typeSel.value = ev.event_type || "";
+  const otherWrap = h("label", { class: "field", hidden: ev.event_type !== "Other" }, "Describe the event",
+    h("input", { name: "event_type_other", value: ev.event_type_other || "", maxlength: 60, autocomplete: "off", placeholder: "e.g. Naming ceremony…" }));
+  typeSel.onchange = () => { otherWrap.hidden = typeSel.value !== "Other"; };
+  const dis = running ? true : null;
   f.append(
     h("label", { class: "field" }, "Event name", h("input", { name: "name", value: ev.name, maxlength: 120, required: true, autocomplete: "off" })),
-    h("label", { class: "field" }, "Host", h("input", { name: "host", value: ev.host || "", maxlength: 120, autocomplete: "off" })),
-    h("label", { class: "field" }, "Date", h("input", { name: "event_date", type: "date", value: ev.event_date || "" })),
-    err, h("div", null, h("button", { type: "submit", class: "btn primary" }, "Save details")));
+    h("label", { class: "field" }, "Hosted by", h("input", { name: "host", value: ev.host || "", maxlength: 120, autocomplete: "off" })),
+    h("div", { class: "wizard-grid" }, h("label", { class: "field" }, "Event type", typeSel), otherWrap),
+    h("div", { class: "wizard-grid" },
+      h("fieldset", { class: "field" }, h("legend", null, "Starts"),
+        h("div", { class: "when" }, h("input", { type: "date", name: "start_date", value: sl.date || ev.event_date || "", "aria-label": "Start date", disabled: dis }),
+          h("input", { type: "time", name: "start_time", value: sl.time || "", step: 300, "aria-label": "Start time", disabled: dis }))),
+      h("fieldset", { class: "field" }, h("legend", null, "Ends"),
+        h("div", { class: "when" }, h("input", { type: "date", name: "end_date", value: el.date || "", "aria-label": "End date" }),
+          h("input", { type: "time", name: "end_time", value: el.time || "", step: 300, "aria-label": "End time" })))),
+    h("p", { class: "hint" }, running
+      ? "The event is live, so only the end time can change. It ends automatically then."
+      : `Times are venue time (${S.tz.replace("_", " ")}). The event starts and ends by itself at these times.`),
+    err, h("div", null, h("button", { type: "submit", class: "btn primary" }, "Save Details")));
   f.onsubmit = async (e) => {
     e.preventDefault(); err.textContent = "";
-    try { await api(`/api/event-registry/${enc(ev.slug)}`, { method: "PUT", body: JSON.stringify({ name: f.name.value.trim(), host: f.host.value.trim(), event_date: f.event_date.value || null }) }); toast("Details saved"); await loadEvents(); route(); }
+    const body = { name: f.name.value.trim(), host: f.host.value.trim(), event_type: typeSel.value || null, event_type_other: typeSel.value === "Other" ? f.event_type_other.value.trim() : null };
+    if (!body.name) { err.textContent = "The event needs a name."; f.name.focus(); return; }
+    if (!body.event_type) { delete body.event_type; delete body.event_type_other; }
+    const sched = { start_date: f.start_date.value, start_time: f.start_time.value, end_date: f.end_date.value, end_time: f.end_time.value };
+    if (Object.values(sched).some(Boolean)) {
+      const s = venueEpoch(sched.start_date, sched.start_time), t = venueEpoch(sched.end_date, sched.end_time);
+      if (s === null || t === null) { err.textContent = "Fill in both the start and the end date and time."; return; }
+      if (t <= s) { err.textContent = "The end must be later than the start."; return; }
+      Object.assign(body, sched, { event_date: sched.start_date });
+    }
+    try { await api(`/api/event-registry/${enc(ev.slug)}`, { method: "PUT", body: JSON.stringify(body) }); toast("Details saved"); await loadEvents(); lastRouteKey = ""; route(); }
     catch (x) { err.textContent = x.message; }
   };
+  return f;
+}
+function coverBox(ev) {
+  const box = h("div", { class: "block" });
+  const st = { x: ev.cover ? ev.cover.x : 50, y: ev.cover ? ev.cover.y : 50 };
+  const file = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp", hidden: true });
+  const err = h("p", { class: "upload-error", role: "alert" });
+  const frame = h("div", { class: `cover-frame${ev.cover ? " draggable" : ""}`, tabindex: ev.cover ? 0 : null, role: "img",
+    "aria-label": ev.cover ? "Event photo. Drag, or use the arrow keys, to choose what shows on the event card." : "No event photo yet" },
+  ev.cover ? coverImg(ev, "full") : placeholder(ev),
+  ev.cover ? h("span", { class: "drag-hint" }, "Drag to reposition") : null);
+  const busy = (b, text) => { for (const x of box.querySelectorAll("button")) x.disabled = b; if (text) toast(text); };
+  const pick = h("button", { type: "button", class: "btn primary" }, ev.cover ? "Replace Photo" : "Upload Photo");
+  pick.onclick = () => file.click();
+  file.onchange = async () => {
+    const f = file.files[0]; file.value = ""; err.textContent = "";
+    if (!f) return;
+    if (f.size > COVER_MAX_MB * 1024 * 1024) { err.textContent = `This photo is ${(f.size / 1048576).toFixed(1)} MB. The limit is ${COVER_MAX_MB} MB.`; return; }
+    if (!(await sniffType(f))) { err.textContent = `“${f.name}” isn’t a real JPG, PNG or WEBP image. Choose a different photo.`; return; }
+    busy(true);
+    try { await uploadCover(ev.slug, f, 50, 50); toast(ev.cover ? "Photo replaced" : "Photo added"); await loadEvents(); lastRouteKey = ""; route(); }
+    catch (x) { err.textContent = `The photo wasn’t saved: ${x.message}`; busy(false); }
+  };
+  const remove = ev.cover ? h("button", { type: "button", class: "btn danger-quiet" }, "Remove Photo") : null;
+  if (remove) remove.onclick = async () => {
+    const ok = await confirmDialog({ title: "Remove the event photo?", body: "The event card shows the illustration for its type instead. Guest photos are not affected.", ok: "Remove Photo", danger: true });
+    if (!ok) return;
+    busy(true);
+    try { await api(`/api/events/${enc(ev.slug)}/cover`, { method: "DELETE" }); toast("Photo removed"); await loadEvents(); lastRouteKey = ""; route(); }
+    catch (x) { err.textContent = x.message; busy(false); }
+  };
+  if (ev.cover) {
+    const img = frame.querySelector("img");
+    framer(frame, () => [st.x, st.y], (x, y) => { st.x = x; st.y = y; img.style.objectPosition = `${x}% ${y}%`; }, async () => {
+      try { await api(`/api/events/${enc(ev.slug)}/cover`, { method: "PATCH", body: JSON.stringify({ x: st.x, y: st.y }) }); toast("Card framing saved"); loadEvents(); }
+      catch (x) { err.textContent = x.message; }
+    });
+  }
+  box.append(h("div", { class: "cover-box" }, frame,
+    h("div", { class: "stack", style: "gap:var(--s3)" },
+      h("p", null, ev.cover ? "This photo appears on the event card and at the top of the event." : "Add a photograph to make the event easy to recognise on the Events page."),
+      h("p", { class: "hint" }, `JPG, PNG or WEBP, up to ${COVER_MAX_MB} MB. Stored only with this event, never with guest photos.`),
+      h("div", { class: "actions" }, pick, remove), file)), err);
+  return box;
+}
+function dangerZone(ev) {
+  const b = h("button", { type: "button", class: "btn danger" }, icon("trash"), "Delete Event…");
+  b.onclick = () => deleteEvent(ev);
+  return h("div", { class: "block" }, h("div", { class: "danger-zone" },
+    h("p", null, "Permanently delete this event with its guests, photos, activity and cover photo. Camera Setup and other events are kept."), b));
+}
+function renderEventSettings(body, ev) {
+  const f = detailsForm(ev);
   const pf = h("form", { class: "block", novalidate: true });
   const perr = h("p", { class: "form-error", role: "alert" });
   pf.append(
@@ -1146,7 +1802,8 @@ function renderEventSettings(body, ev) {
   };
   drawCams();
   body.append(h("div", { class: "settings-grid" },
-    h("div", { class: "label-col" }, h("h2", null, "Details")), f,
+    h("div", { class: "label-col" }, h("h2", null, "Event details"), h("p", null, "Name, type and when the event runs.")), f,
+    h("div", { class: "label-col" }, h("h2", null, "Event photo"), h("p", null, "The cover on the Events page. Optional.")), coverBox(ev),
     h("div", { class: "label-col" }, h("h2", null, "Cameras for this event"), h("p", null, "This event’s own copy of the cameras. Changing a camera or a zone name here affects only this event.")), camBox,
     h("div", { class: "label-col" }, h("h2", null, "Privacy")), pf,
     h("div", { class: "label-col" }, h("h2", null, "Export"), h("p", null, "Everything stays on this computer until you download it.")),
@@ -1154,7 +1811,8 @@ function renderEventSettings(body, ev) {
       h("div", { class: "actions" },
         h("a", { class: "btn", href: `/api/events/${enc(ev.slug)}/export`, download: `${ev.slug}-export.zip` }, "Export event (CSV and photos)"),
         h("a", { class: "btn", href: `/api/events/${enc(ev.slug)}/photos/download`, download: `${ev.slug}-photos.zip` }, "Download all photos")),
-      h("p", { class: "hint" }, "The export has a guest list, every confirmed entry and exit, the cameras, and the photos. No names, camera passwords or file locations."))));
+      h("p", { class: "hint" }, "The export has a guest list, every confirmed entry and exit, the cameras, and the photos. No names, camera passwords or file locations.")),
+    h("div", { class: "label-col" }, h("h2", null, "Delete event")), dangerZone(ev)));
 }
 
 /* ============================================= camera dialog + line editor */
@@ -1338,6 +1996,7 @@ $("delete-camera").onclick = async () => {
 document.getElementById("js-warning")?.remove();
 (async () => {
   connectCameras();
+  tickClock(); setInterval(tickClock, 20000);
   await loadEvents();
   route();
   setInterval(() => { if (!S.view || S.view.level === "event") loadEvents(); }, 15000);

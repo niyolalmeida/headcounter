@@ -117,11 +117,16 @@ def purge_database(db, events_dir: str | Path, retention_days: int, dry_run: boo
         # Each event may keep photos for its own number of days (Event Settings).
         db.execute("""DELETE FROM persons p USING events e WHERE e.id = p.event_id
                       AND p.last_seen < now() - make_interval(days => COALESCE(e.retention_days, %s))""", (retention_days,))
-        db.execute(
+        removed = db.execute(
             """DELETE FROM events e WHERE e.started_at < now() - make_interval(days => %s)
-               AND NOT EXISTS (SELECT 1 FROM persons p WHERE p.event_id = e.id)""",
-            (retention_days,),
-        )
+               AND NOT EXISTS (SELECT 1 FROM persons p WHERE p.event_id = e.id)
+               AND e.status <> 'running' AND coalesce(e.phase, '') NOT IN ('scheduled', 'starting', 'live', 'ending')
+               AND (e.ends_at IS NULL OR e.ends_at < now() - make_interval(days => %s))
+               RETURNING e.slug""",
+            (retention_days, retention_days), fetch="all",
+        ) or []
+        for (slug,) in removed:  # the event's cover photo goes with it
+            shutil.rmtree(EventStorage(events_dir, slug).event_dir / "Cover", ignore_errors=True)
     return len(rows)
 
 

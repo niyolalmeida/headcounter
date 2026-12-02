@@ -1,198 +1,230 @@
-# Headcounter design system
+# Headcounter design system (v2: "Event folio")
 
-The dashboard is a working tool for a caterer standing in a venue office, often
-on a laptop next to the CCTV recorder and sometimes on a phone in the hall. It
-should feel calm, exact and quietly premium, like a well-made event folio, not
-a security console and not a generic SaaS template.
+Headcounter is used by a wedding caterer or venue manager, on the venue PC
+in the office and sometimes on a phone in the hall. It is a commercial
+event-management product first: each event is a photograph, a name and a
+date. The guest-counting machinery lives one level down, inside the event.
 
-How this was put together: the rules below follow the public *taste-skill*
-(minimalist and v1 variants: one accent, no Inter, no pure black, tabular
-numbers, composed empty states, skeleton loading, reduced motion), the
-*awesome-design-skills* authoring structure (premium / refined: principles,
-tokens, components, accessibility, QA checklist) and the *Vercel Web Interface
-Guidelines* (focus, forms, motion, content, performance). See the PR notes for
-which sources were read.
+**Design intent, in one sentence:** a calm, photographic event folio on warm
+paper, where each event is recognisable at a glance from its cover photo and
+the numbers inside are large, exact and plainly labelled.
+
+## 0. Sources and how they were used
+
+The four skills named in the brief were not installed in this environment
+or on the venue PC, so their public versions were read and applied:
+
+| Skill | What was read | What it decided here |
+|---|---|---|
+| taste-skill (Leonxlnx, `design-taste-frontend` 2.5) | `skills/taste-skill/SKILL.md`, README | Real photographs lead (the event cover), flat colour grounds with no gradients or effects for a non-tech subject, equal left and right edges, quiet hover micro-interactions (card lifts 2 px, photo zooms 1.03 inside its frame, buttons step and press), no captions under images, one entrance moment, not scattered animations. The skill targets marketing sites, so its section-per-screen rules were not applied to an app. |
+| awesome-design-skills (bergside, `refined` and `premium`) | `skills/refined/SKILL.md`, `skills/premium/SKILL.md` | Structure of this document (context, tokens, components with states, accessibility criteria, content rules, anti-patterns, QA checklist); elegant serif display + neutral sans; "must/should" rule language anchored to tokens. |
+| Vercel Web Interface Guidelines | `vercel-labs/web-interface-guidelines` `command.md` | Implementation and audit rules: focus-visible rings, labelled inputs with `autocomplete`/`name`, `…` in loading copy, tabular numbers, `text-wrap: balance`, explicit image sizes, reduced motion, transform/opacity-only animation, no `transition: all`, URL reflects filters, destructive actions confirmed, `Intl.DateTimeFormat`, `overscroll-behavior: contain` in dialogs, `touch-action: manipulation`. |
+| playwright CU | not found anywhere | Real-browser checks use this environment's Playwright + Chromium (`tests/frontend/*.js`), with screenshots at 1440 and 390 px. |
 
 ## 1. Principles
 
-1. **The numbers are the interface.** Counts are large, tabular and labelled
-   in plain words (unique guests, confirmed entries, confirmed exits). Raw
-   detections and zone observations are always shown smaller and labelled as
-   technical, never confused with guests.
-2. **One accent, used sparingly.** Brass marks the one thing you can act on or
-   the one thing that is current (active tab, running event, peak bar).
-   Everything else is ink on warm paper.
-3. **Status by word first, colour second.** Every status chip carries a word
-   (Online, Offline, Running, Needs review). Colour only reinforces it.
-4. **Nothing invented.** Empty states explain how data arrives; no sample
-   numbers, demo feeds or placeholder people are ever shown.
-5. **Two levels, always clear.** The app level (Events, Camera Setup,
-   Settings) and the event level (Overview, Live cameras, People, Activity,
-   Event settings). Inside an event the event name and a route back to all
-   events are always visible.
+1. **Photographs identify events.** The Events page is a grid of large
+   photographic cards with a fixed 3:2 cover. A missing photo is never an
+   empty box: it is a composed, type-specific placeholder (wedding rings,
+   balloons, a camera for pre-wedding shoots...).
+2. **One accent: light blue.** Sky blue fills the primary action and marks
+   the current place (selected nav item, active tab, focus ring, links).
+   Everything else is charcoal ink on white cards on warm cream paper.
+3. **Status by word first, colour second.** Every status is a chip with a
+   word (Scheduled, Starting, Live, Ending, Completed, Missed, Error); green
+   is reserved for Live/online, red for errors and destructive actions.
+4. **The numbers are honest.** Counts come from the backend only, are set in
+   tabular figures and labelled in plain words (unique guests, confirmed
+   entries). Raw detections stay small and labelled technical.
+5. **Two levels, one sidebar.** The permanent sidebar (Events, Create Event,
+   Camera Setup, Settings) never changes. Inside an event, the event's own
+   sections are tabs under its header: Overview, Live Cameras, People,
+   Activity, Event Settings. There is no global People page and no per-event
+   Cameras page.
+6. **Nothing invented.** Empty states explain how data arrives; no sample
+   events, feeds, numbers or people.
 
 ## 2. Colour tokens
 
-Defined once on `:root` in `app.css`; dark values in `[data-theme="dark"]` and
-the system-dark media query. Contrast ratios are WCAG 2 against the page
-background (checked with a script, not estimated).
+Defined once on `:root` in `app.css`; dark values under `[data-theme="dark"]`
+and the system-dark media query. Contrast is WCAG 2.x against the surface
+the token is used on (computed with the WCAG formula, not estimated).
 
-| Token | Light | Dark | Use | Contrast (light) |
+| Token | Light | Dark | Use | Contrast |
 |---|---|---|---|---|
-| `--bg` | `#F7F5F0` | `#151412` | page (warm paper) | |
-| `--surface` | `#FFFFFF` | `#1D1B18` | cards, dialogs, tables | |
-| `--sunken` | `#EFECE5` | `#24221E` | inputs, video wells, segmented controls | |
-| `--line` | `#E4E0D7` | `#2F2C27` | hairlines, card borders | |
-| `--line-strong` | `#D3CDC1` | `#3D3933` | input borders, dividers that matter | |
-| `--ink` | `#1F1C17` | `#EDE9E1` | text, primary buttons | 15.6 : 1 |
-| `--ink-2` | `#5E584D` | `#B3AC9F` | secondary text | 6.5 : 1 |
-| `--ink-3` | `#6F685B` | `#968F82` | captions, meta, axis labels | 5.1 : 1 |
-| `--accent` | `#8A5A1C` | `#D6A35E` | brass: active nav, links, focus ring, peak bar | 5.4 : 1 |
-| `--accent-soft` | `#F3E9DA` | `#2E261B` | selected rows, active chips | |
-| `--ok` / `--ok-soft` | `#245638` / `#E2EFE5` | `#7FBF95` / `#1C2A21` | Online, Running, confirmed | 7.2 : 1 on soft |
-| `--warn` / `--warn-soft` | `#6B4700` / `#F5E6C3` | `#E0B25C` / `#2E2614` | Connecting, Needs review, Not tested | 6.7 : 1 on soft |
-| `--bad` / `--bad-soft` | `#8E2F22` / `#F7E1DC` | `#E58A7B` / `#33201C` | Offline, Test failed, delete | 6.5 : 1 on soft |
+| `--bg` | `#F7F3EC` | `#16181B` | page: warm cream paper | |
+| `--surface` | `#FFFFFF` | `#1E2125` | cards, sidebar, dialogs, inputs | |
+| `--sunken` | `#F0EBE2` | `#262A2F` | wells, skeletons, segmented controls | |
+| `--line` | `#E8E1D5` | `#30353B` | card borders, hairlines | |
+| `--line-strong` | `#D6CDBE` | `#414850` | input borders, dividers that matter | |
+| `--ink` | `#22252A` | `#ECEEF0` | deep charcoal: headings, numbers, body | 15.4 : 1 on white |
+| `--ink-2` | `#51565E` | `#B9BEC5` | secondary text | 7.4 : 1 on white, 6.7 on cream |
+| `--ink-3` | `#676C73` | `#959BA3` | captions, meta | 5.3 : 1 on white, 4.8 on cream |
+| `--sky` | `#A9CDEC` | `#7FB2DD` | light blue: primary button fill, selected marks | charcoal on sky 9.3 : 1 |
+| `--sky-hover` | `#95C0E6` | `#93C0E6` | primary hover | |
+| `--sky-soft` | `#EAF3FB` | `#1F2C38` | selected nav row, hover wash, info banners | |
+| `--sky-ink` | `#245A85` | `#9CC7EC` | links, active nav text, focus ring, overlines | 7.3 : 1 on white, 6.5 on sky-soft |
+| `--ok` / `--ok-soft` | `#2D6A4B` / `#E2F0E7` | `#7CC49B` / `#1A2B22` | Live, online, confirmed | 5.5 : 1 on soft |
+| `--warn` / `--warn-soft` | `#7A5300` / `#F7EBCD` | `#E3B65E` / `#2E2716` | Ending, needs review, connecting | 5.8 : 1 on soft |
+| `--bad` / `--bad-soft` | `#A23A2D` / `#F8E3DF` | `#EE8F80` / `#36201D` | Error, offline, delete | 5.4 : 1 on soft, 6.6 on white |
 
-Rules: no gradients, no glass, no pure black or pure white text on colour; the
-warn chip is always a filled chip so it never reads as the accent; video
-overlays use their own fixed high-contrast colours because they sit on
-unknown footage.
+Rules: **must not** use gradients as decoration, glass, or pure black/white
+text on colour. Placeholder tints (§6, cover placeholders) are pale mixes of
+the palette and only appear inside cover frames. Video wells use their own
+fixed near-black because they sit on unknown footage.
 
 ## 3. Typography
 
-All three faces are self-hosted from `static/fonts/` (SIL OFL 1.1), so the
-venue PC needs no internet.
+Self-hosted from `static/fonts/` (SIL OFL), so the venue PC needs no internet.
 
 | Role | Face | Size / line-height | Weight |
 |---|---|---|---|
-| Hero number (Overview) | Instrument Serif | 64 / 1.0 (44 on phones) | 400 |
-| Event name (event header) | Instrument Serif | 34 / 1.1 (28 on phones) | 400 |
-| Page title | Geist | 22 / 1.25 | 600, letter-spacing -0.01em |
-| Section title | Geist | 15 / 1.35 | 600 |
-| Body | Geist | 14 / 1.5 | 400 |
-| Small, meta | Geist | 12.5 / 1.45 | 450 |
-| Overline label | Geist | 11.5 / 1.3, uppercase, +0.06em | 550 |
-| IDs, times, file names | Geist Mono | 12.5 / 1.4 | 450 |
+| Page title (Events, Camera Setup) | Instrument Serif | 48 / 1.05 (34 on phones) | 400 |
+| Event name in the event header | Instrument Serif | 44 / 1.05 (32 on phones) | 400 |
+| Event name on a card | Instrument Serif | 30 / 1.1 (26 on phones) | 400 |
+| Date group heading | Instrument Serif | 30 / 1.15 | 400 |
+| Wizard step title | Instrument Serif | 40 / 1.1 (30 on phones) | 400 |
+| Hero number (Overview) | Instrument Serif | 72 / 1.0 (52 on phones) | 400 |
+| Section title | Geist | 17 / 1.35 | 600 |
+| Body | Geist | 15 / 1.55 | 400 |
+| Small, meta | Geist | 13.5 / 1.45 | 450 |
+| Overline (date group "TODAY", wizard step label) | Geist | 12 / 1.3, uppercase, +0.08em | 600 |
 
-- Serif only for the event's name and the single most important figure. Never
-  for UI controls, tables or body text.
-- Every number uses `font-variant-numeric: tabular-nums`.
-- Headings use `text-wrap: balance`; the ellipsis is the real `…` character.
+- Serif only for names, titles and the single most important figure; never
+  for controls, tables or body text.
+- **No monospace in the interface.** Guest codes, times and file names use
+  Geist with `font-variant-numeric: tabular-nums`. (Geist Mono stays only for
+  shell commands shown in Settings > Help.)
+- Smallest text anywhere: 12 px (overlines, zone badges). Body never below 15 px.
+- Headings use `text-wrap: balance`; loading copy ends with the real `…`.
 
-## 4. Spacing, radius, elevation
+## 4. Spacing, radius, elevation, layout
 
-- 4 px base scale: `--s1` 4, `--s2` 8, `--s3` 12, `--s4` 16, `--s5` 24,
-  `--s6` 32, `--s7` 48.
-- Page gutter 32 px desktop, 16 px phone. Max content width 1280 px (live
-  cameras may use the full width).
-- Radii: `--r-sm` 6 (chips, inputs), `--r` 10 (cards, buttons), `--r-lg` 14
-  (dialogs). Photos use `--r` too; nothing is fully rounded except status dots.
-- Elevation: cards are flat with a 1 px `--line` border. `--shadow-1`
-  (0 1px 2px rgb(31 28 23 / 6%)) for raised controls, `--shadow-2`
-  (0 12px 32px -12px rgb(31 28 23 / 22%)) for dialogs and menus only.
+- 4 px base: `--s1` 4, `--s2` 8, `--s3` 12, `--s4` 16, `--s5` 24, `--s6` 32,
+  `--s7` 48, `--s8` 64.
+- Page gutter 48 px desktop, 32 px tablet, 16 px phone; content max width
+  1320 px; equal left and right edges.
+- Radii by hierarchy, not one value for everything: `--r-sm` 8 (chips,
+  inputs), `--r` 12 (buttons, small cards, tables), `--r-lg` 20 (event cards,
+  panels), `--r-xl` 28 (the Create Event dialog, the drop zone).
+- Elevation: cards rest on a 1 px `--line` border plus `--shadow-1`
+  (`0 1px 2px rgb(34 37 42 / 4%), 0 6px 18px -10px rgb(34 37 42 / 10%)`).
+  Hovered event cards lift 2 px to `--shadow-2`
+  (`0 22px 44px -22px rgb(34 37 42 / 30%)`). Dialogs and menus use
+  `--shadow-3`.
+- **Sidebar:** 272 px, white, fixed. Product identity at the top (mark +
+  serif wordmark + "Guest counting"), four items with 20 px line icons and
+  15 px labels, the selected item on `--sky-soft` with `--sky-ink` text and a
+  3 px sky bar. Camera-processor status and the venue clock sit at the foot.
+  Below 960 px it collapses into a top bar with the wordmark and a Menu
+  button that opens the same list as a drawer (no hidden routes).
 
-## 5. Layout and navigation
+## 5. Pages
 
-- **App level:** a slim left rail on desktop (240 px) with the wordmark and
-  three items: Events, Camera Setup, Settings. Processor status sits at the
-  bottom of the rail. On phones the rail becomes a top bar with the same three
-  items.
-- **Event level:** the rail swaps to the event's own sections, with "All
-  events" as the first link and the event name, date and status at the top.
-  On phones the event sections become a horizontally scrolling tab strip under
-  the event header (no hidden hamburger).
-- URLs: `#/events`, `#/cameras`, `#/settings`, `#/e/<event-id>/overview`,
-  `…/live`, `…/people`, `…/people/GUEST_001`, `…/activity`, `…/settings`.
-  Every view is a link that survives reload and the back button.
+**Events.** Serif page title, one-line lede, primary "Create Event". A
+toolbar: search by name, event type, status, a date picker and
+Newest/Oldest. Then date groups in this order: *Today*, *Upcoming*
+(soonest first), *Yesterday*, then one group per calendar date, newest
+first. Group heading: an overline (TODAY / UPCOMING / YESTERDAY / weekday)
+and the full date in serif ("Wednesday, 2 December 2026"), count at the
+right. All dates are in the venue time zone (default Asia/Kolkata), never
+the viewer's browser zone. Filters are kept in the URL.
 
-## 6. Components
+**Event card.** 3:2 cover photo (the uploaded cover, framed by its saved
+focal point, or the type placeholder), the status chip on the photo
+top-left, a "More" menu top-right (Open, Event settings, Start/End now,
+Delete event…). Body: event type in `--sky-ink`, the name in serif 30 px
+(two lines max), start and end in plain words, then a hairline and three
+figures: unique guests, entries, cameras (online/total while live). The
+whole card is one link to the event; the menu is a separate button.
 
-**Buttons.** Primary: ink fill, white text (one per view). Secondary: surface
-fill, `--line-strong` border. Quiet: text only, ink-2. Danger: `--bad` text on
-surface; becomes filled only inside the confirm dialog. Height 36 (32 small),
-radius 10, label is a specific verb ("Create event", "Test connection",
-"Delete G-0004's profile"). Busy state keeps the label and adds "…".
+**Create Event (two steps).** A 920 px dialog with radius 28 and a
+numbered progress indicator (a real sequence: 01 Event details, 02 Event
+photo). Step 1: large serif-weight name input, host, start date + time, end
+date + time, event type (+ "Describe the event" when Other). Errors appear
+inline under each field and the first one is focused. Step 2: a drop zone
+that takes most of the dialog (dashed `--line-strong`, radius 28, sky wash
+on drag-over) with the image icon, ADD A PHOTO, the drag-and-drop line, "or",
+Choose Photo, and the accepted types. After choosing: a large 3:2 preview
+exactly as the card will crop it, draggable to reposition (arrow keys too),
+with Replace photo and Remove photo. Footer: Back to Event Details (quiet,
+left), Skip for Now (secondary), Create Event (primary). Closing keeps the
+draft in memory until the event is created or the host chooses Start over.
 
-**Cards.** Used only where items repeat (events, cameras, guests). Surface, 1 px
-line, radius 10, 16–20 px padding, no shadow. Sections that are not repeating
-items are plain blocks separated by space and a hairline, not cards.
+**Event workspace.** Header: back link to Events, cover thumbnail (or
+placeholder), event type, serif name, schedule line, status chip, Start now /
+End now. Tabs: Overview, Live Cameras, People, Activity, Event Settings.
 
-**Status chip.** 22 px high, radius 6, dot + word, filled soft background.
-Words: Online, Connecting, Offline, Disabled, Tested, Test failed, Not tested,
-Running, Setting up, Stopped, Needs review.
+**Camera Setup.** Each permanent camera is one row card: name, zone badge,
+status chip, masked link, role, last test, used by N events; actions Test,
+Edit, Enabled toggle, Delete, reorder.
 
-**Zone badge.** Outline chip in `--line-strong`, uppercase overline type:
-ENTRY, HALL, BUFFET, EXIT.
+## 6. Components and states
 
-**Stat block.** Overline label, tabular number, one-line definition beneath
-("Counted once each, however often seen"). Groups of stats sit in one row
-divided by hairlines rather than as separate cards.
+Every interactive component defines default, hover, focus-visible, active,
+disabled and (where it loads) busy states.
 
-**Tables.** Surface, header row in overline type on `--sunken`, 44 px rows,
-hairline separators, numbers right-aligned and tabular, rows that open
-something are links (whole row is the target, with a visible focus ring).
-
-**Tabs / segmented control.** Text tabs with a 2 px brass underline for the
-active one in the event header; segmented control on `--sunken` for view
-switches (grid / single).
-
-**Dialogs.** Native `<dialog>`, radius 14, `--shadow-2`, 24 px padding, title
-+ one-sentence consequence + actions right-aligned (Cancel, then the verb).
-Destructive confirmation asks the user to type the guest code.
-`overscroll-behavior: contain`.
-
-**Forms.** Labels above fields, 36 px inputs on `--sunken` with
-`--line-strong` border, brass focus ring, helper text in ink-3 under the
-field, errors inline under the field in `--bad` and the first error focused.
-RTSP fields: `autocomplete="off"`, `spellcheck="false"`, the saved password is
-shown only as `****`.
-
-**Photos.** Fixed 3:4 frames with `object-fit: cover` on `--sunken`, explicit
-width and height, lazy loaded below the fold. Captions: label in overline type
-(GUEST ENTERED HALL), time in mono.
-
-**Live video tile.** 16:9 well on near-black (`#12110F`), the video fitted with
-`object-fit: contain`, canvas overlay for boxes and the counting line, header
-row with camera name, zone badge and status chip; footer with fps, people in
-view and last frame time.
-
-**Loading.** Skeleton blocks in `--sunken` with a 1.2 s opacity pulse sized like
-the content they replace. Never a spinner in the middle of a page.
-
-**Empty states.** A short title, one sentence on how data arrives, and the one
-action that moves things forward (for example "Add your first camera"). No
-illustrations, no fake rows.
-
-**Charts.** Inline SVG, ink-3 axes with few ticks, one series in ink, the
-highlighted value (peak) in brass, labels directly on the chart instead of a
-legend, `role="img"` with an `aria-label` sentence.
+- **Buttons.** Height 40 (34 small), radius 12, 15 px/500 labels that name the
+  action ("Create Event", "Delete Event"). Primary: `--sky` fill, `--ink` text,
+  hover `--sky-hover`, active translateY(1px). Secondary: white, `--line-strong`
+  border, hover `--sunken`. Quiet: text only. Danger: `--bad` text; filled
+  `--bad` only inside the confirmation dialog. Busy keeps the label + "…".
+  One primary per view.
+- **Inputs.** 44 px (52 px for the event name), radius 8, white with
+  `--line-strong` border, focus: 2 px `--sky-ink` ring. Labels above, helper
+  text in `--ink-3`, errors in `--bad` with `aria-invalid`.
+- **Status chips.** 26 px pill with dot + word. Scheduled: sky-soft/sky-ink.
+  Starting: sky with a pulsing dot. Live: ok-soft/ok with a pulsing dot.
+  Ending: warn. Completed and Not scheduled: sunken/ink-2. Missed and Error:
+  bad-soft/bad. On a cover photo the chip sits on a white pill for contrast.
+- **Cover placeholders.** One per event type: a pale palette tint, a single
+  line illustration (rings, engagement ring, camera, moon and stars, balloons,
+  candle, champagne glasses, presentation board, sparkle) in charcoal and
+  sky-ink, and the type name in serif italic.
+- **Menus.** Native buttons in a white popover with `--shadow-3`, close on
+  Escape, outside click and selection; destructive item last, in `--bad`.
+- **Dialogs.** Native `<dialog>`, `overscroll-behavior: contain`, Escape
+  closes. Event deletion lists exactly what is deleted and requires typing
+  the event name.
+- **Photos.** Explicit width/height, `object-fit: cover`, lazy below the fold.
+- **Loading / empty / error.** Skeleton cards shaped like the content; empty
+  states with one sentence and one action; errors say what failed and offer
+  Try again.
 
 ## 7. Motion
 
-Only `opacity` and `transform`, 150–200 ms, `cubic-bezier(.2,.7,.2,1)`. Used
-for dialog entry, chip changes and new activity rows. Everything respects
-`prefers-reduced-motion: reduce` (animations off). Never `transition: all`.
+Transform and opacity only, 160–240 ms, `cubic-bezier(.2,.7,.2,1)`: card
+lift and cover zoom on hover, dialog entry, wizard step change (a 12 px
+slide + fade), live/starting dot pulse. `prefers-reduced-motion: reduce`
+turns all of it off. Never `transition: all`.
 
 ## 8. Accessibility and content
 
-- Visible `:focus-visible` ring (2 px brass, 2 px offset) on every control.
-- Semantic elements: `<nav>`, `<main>`, `<button>` for actions, `<a>` for
-  navigation; a skip link to the main content.
-- Icon-only buttons have `aria-label`; live counts use `aria-live="polite"`.
-- Hit targets at least 32 px (44 px on touch).
-- Words, not jargon: "Confirmed entries", not "crossings"; "Camera link",
-  not "source"; technical terms appear only in Settings and Activity.
-- Dates and times use `Intl.DateTimeFormat` in the browser's locale.
+- Visible `:focus-visible` ring everywhere; skip link; `<nav>`, `<main>`,
+  `<button>` for actions, `<a>` for navigation; icon-only buttons have
+  `aria-label`; live figures use `aria-live="polite"`.
+- Hit targets ≥ 40 px (44 px on touch).
+- Copy: plain verbs, sentence case in body, Title Case on buttons and the
+  four navigation labels, numerals for counts, errors say how to fix them.
+- Dates and times: `Intl.DateTimeFormat` with the venue `timeZone`.
 
-## 9. QA checklist (run before every release)
+## 9. Anti-patterns (must not)
 
-- [ ] No colour outside the tokens; one accent per view.
-- [ ] No fake numbers, feeds or people anywhere, including empty states.
-- [ ] Page works at 1440 px and 390 px with no horizontal scroll.
-- [ ] Keyboard: every action reachable, focus visible, dialogs trap focus and
-      close on Escape.
+- Tiny 11 px text lists as the main event display; a monospace face for UI
+  data; gradient washes; identical grey-shadowed cards for non-repeating
+  content; an ALL-CAPS label above every heading (overlines are only for date
+  groups and the wizard progress); `→` appended to buttons; broken-image
+  icons or empty grey rectangles for missing covers; fake numbers.
+
+## 10. QA checklist
+
+- [ ] Only token colours; one sky accent per view; green only for live/ok.
+- [ ] 1440 px and 390 px: no horizontal scroll, sidebar collapses, cards
+      keep their 3:2 covers, dialog fits.
+- [ ] Keyboard: every action reachable, focus visible, menus and dialogs
+      close on Escape, wizard focus moves to the step title.
 - [ ] Reduced motion honoured.
-- [ ] RTSP passwords never appear in the page, network responses or logs;
-      no file-system paths shown.
-- [ ] Destructive actions need confirmation and say exactly what is kept.
+- [ ] RTSP passwords and file-system paths never appear in the page or responses.
+- [ ] Destructive actions confirm and say exactly what is deleted and kept.
 - [ ] Event pages show only that event's people, photos and activity.
+- [ ] Times shown in the venue time zone.

@@ -338,3 +338,79 @@ UPDATE photos SET captured_at = updated_at WHERE captured_at IS NULL;
 -- A guest profile deleted on request: photos and appearance vectors are gone,
 -- but the anonymous row stays so the event's entry/exit totals don't change.
 ALTER TABLE persons ADD COLUMN IF NOT EXISTS profile_deleted_at TIMESTAMPTZ;
+
+
+-- ---------------------------------------------------------------------------
+-- Event types, schedules (automatic start and end), cover photos and staged
+-- event deletion (safe to run again; only adds columns, tables and indexes).
+-- ---------------------------------------------------------------------------
+
+-- What kind of event this is (Wedding, Engagement ... Other + free text).
+ALTER TABLE events ADD COLUMN IF NOT EXISTS event_type TEXT;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS event_type_other TEXT;
+-- Scheduled start and end (absolute instants) and the venue time zone they
+-- were entered in. NULL for events created before scheduling existed.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS starts_at TIMESTAMPTZ;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS ends_at TIMESTAMPTZ;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata';
+-- false: the host started the event by hand after its end time, so the
+-- scheduler leaves the end to the host.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS auto_end BOOLEAN NOT NULL DEFAULT true;
+-- Lifecycle shown on the website. `status` (setup/running/stopped) is still
+-- what the camera processor follows; `phase` adds the steps around it:
+-- draft (no schedule), scheduled, starting, live, ending, completed,
+-- missed (the PC was off for the whole scheduled window), error.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS phase TEXT;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS phase_changed_at TIMESTAMPTZ;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS phase_note TEXT NOT NULL DEFAULT '';
+-- When the current (or last) run began: "live" once the processor has
+-- written a count checkpoint after this.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS run_started_at TIMESTAMPTZ;
+UPDATE events SET phase = CASE status WHEN 'running' THEN 'live' WHEN 'stopped' THEN 'completed' ELSE 'draft' END,
+                  phase_changed_at = now()
+ WHERE phase IS NULL;
+DO $$ BEGIN
+  ALTER TABLE events ADD CONSTRAINT events_phase_check
+    CHECK (phase IN ('draft', 'scheduled', 'starting', 'live', 'ending', 'completed', 'missed', 'error'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+  ALTER TABLE events ADD CONSTRAINT events_schedule_order CHECK (ends_at IS NULL OR starts_at IS NULL OR ends_at > starts_at);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE INDEX IF NOT EXISTS events_schedule_idx ON events (phase, starts_at);
+-- Cover photo: file name inside <EVENTS_ROOT>/<event>/Cover/ (never a path
+-- from the browser), how it is framed on the event card (0-100 %), and a
+-- version for cache busting.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS cover_file TEXT;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS cover_pos_x REAL NOT NULL DEFAULT 50;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS cover_pos_y REAL NOT NULL DEFAULT 50;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS cover_version INTEGER NOT NULL DEFAULT 0;
+-- Set while an event is being deleted: hidden from the website, never started.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS deleting_at TIMESTAMPTZ;
+
+-- Every automatic or manual start/end (and missed/error), for the Activity
+-- page and for troubleshooting. Deleted with its event.
+CREATE TABLE IF NOT EXISTS event_schedule_log (
+    id          BIGSERIAL PRIMARY KEY,
+    event_id    INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    actor       TEXT NOT NULL,             -- scheduler / host
+    action      TEXT NOT NULL,             -- start, end, live, completed, missed, error, waiting
+    from_phase  TEXT,
+    to_phase    TEXT,
+    note        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS event_schedule_log_event_idx ON event_schedule_log (event_id, at DESC);
+
+-- Deletion record (kept after the event is gone, no personal data): lets a
+-- deletion whose files could not be removed (a locked file on Windows) be
+-- finished later, and shows what happened.
+CREATE TABLE IF NOT EXISTS event_deletions (
+    id           BIGSERIAL PRIMARY KEY,
+    slug         TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    state        TEXT NOT NULL,            -- started, files_pending, done, failed
+    pending_path TEXT,                     -- folder still to remove (inside EVENTS_ROOT)
+    error        TEXT NOT NULL DEFAULT '',
+    finished_at  TIMESTAMPTZ
+);
