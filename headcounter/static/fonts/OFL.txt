@@ -1,5 +1,6 @@
 Geist and Geist Mono: Copyright (c) 2023 Vercel, SIL Open Font License 1.1.
 Instrument Serif: Copyright 2022 The Instrument Serif Project Authors, SIL Open Font License 1.1.
+Mona Sans: Copyright 2023 The Mona Sans Project Authors (https://github.com/github/mona-sans), SIL Open Font License 1.1.
 
 Copyright (c) 2023 Vercel, in collaboration with basement.studio
 
