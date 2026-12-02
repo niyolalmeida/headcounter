@@ -77,16 +77,21 @@ Event** opens two short steps:
    `COVER_MAX_MB`, 15 MB by default) and drag it to frame the card, or press
    **Skip for Now**.
 
+Step 1 also asks for the **Banquet Name**: a searchable list of the active
+banquets from Banquet Setup (with none yet, it says "No banquets have been
+created yet." and links there). No event can be created without a banquet.
+
 Nothing is saved until **Create Event**; Back and closing the window keep
 what you typed. The event gets a permanent **Event ID** such as
-`sharma-wedding-3f9a`, a database row, a copy of the enabled Camera Setup
-cameras, and its own folder `data/events/<Event ID>/` (`People/` for guest
+`sharma-wedding-3f9a`, a database row, a copy of the enabled cameras of
+its banquet, and its own folder `data/events/<Event ID>/` (`People/` for guest
 photos, `Cover/` for the event photo, kept apart). A double click or a retried
 request never creates two events (each form sends a request id; the database
 has a unique index on it).
 
 The Events page shows a card per event (photo or a drawing for its type,
-status, dates, unique guests, entries, cameras), grouped Today, Upcoming,
+banquet, status, dates, unique guests, entries, cameras online while live;
+several events can be live at once), grouped Today, Upcoming,
 Yesterday, then by date, with search and type, status and date filters. All
 dates and times use the venue time zone, `VENUE_TIMEZONE` (default
 `Asia/Kolkata`), whatever the browser's clock says.
@@ -103,8 +108,10 @@ PostgreSQL, so it survives restarts and power cuts:
   hasn't is started then; one that is already running carries on.
 * An event whose **whole** time passed while the computer was off is marked
   **Missed** and is not started late. You can still press Start Event Now.
-* Only one event runs at a time, so two schedules can't overlap (refused when
-  you save). If an event is still running at another's start time (started by
+* Events in **different banquets** can run at the same time; each starts and
+  ends on its own schedule, and one ending never stops another. Two events in
+  the **same banquet** can't overlap (refused when you save). If an event's
+  cameras are still used by another live event at its start time (started by
   hand), the scheduled one waits instead of stopping it.
 * **Start Event Now** and **End Event Now** always work. Starting an event
   early keeps its scheduled end; starting it after its end time means it runs
@@ -117,7 +124,7 @@ PostgreSQL, so it survives restarts and power cuts:
 name. A live event is ended first; the dashboard waits for the camera
 processor's final save, then removes the database rows in one transaction and
 the event's folder. Files Windows still has open are removed shortly after
-by the scheduler. Camera Setup and other events are never touched.
+by the scheduler. Banquet Setup and other events are never touched.
 
 * Upgrading from an older version: cameras from `config/cameras.yaml` are
   moved into the database once, under the `EVENT_SLUG` event from `.env`
@@ -130,8 +137,8 @@ by the scheduler. Camera Setup and other events are never touched.
 The dashboard has two levels (design notes: [docs/design-system.md](docs/design-system.md)):
 
 * The main menu: **Events** (every event, today's first, with unique guests,
-  entries and cameras online), **Camera Setup** (the venue's cameras, set up
-  once) and **Settings** (appearance, privacy, this computer).
+  entries and cameras online), **Banquet Setup** (the venue's banquet halls
+  and their cameras, set up once) and **Settings** (appearance, privacy, this computer).
 * Inside an event: **Overview** (unique guests, inside now, confirmed
   entries and exits, then what was *not* counted, zone observations and raw
   detections, guests per zone, live activity, camera status, peak arrival),
@@ -139,13 +146,33 @@ The dashboard has two levels (design notes: [docs/design-system.md](docs/design-
   queue), **Activity** and **Event settings** (details, this event's own
   copy of the cameras, consent notice, photo retention, export).
 
-Camera Setup: add each camera once (name, zone, RTSP link, role, counting
-line) and test it. Every new event copies the *enabled* cameras into its own
-rows. Editing or removing a camera in Camera Setup never changes an event
-that already exists or is running; an event can change its own copy (for
-example a different zone name or line) in Event settings, and **Reset**
-copies it from Camera Setup again. On the first start after updating, Camera
-Setup is filled once from the most recent event that had cameras.
+Banquet Setup: add each banquet hall once (**+ Add Banquet**, a name such as
+Grand Ballroom; it gets a permanent Banquet ID like `grand-ballroom-3f9a`),
+then open it and add its cameras once (name, zone, RTSP link, role, counting
+line) and test them. One camera belongs to one banquet: the same camera link
+in a second banquet is refused. Every new event copies the *enabled* cameras
+of its banquet into its own rows. Editing or removing a banquet camera never
+changes an event that already exists or is running; an event can change its
+own copy (for example a different zone name or line) in Event settings, and
+**Reset** copies it from the banquet again. A banquet can be renamed, made
+inactive (new events can't choose it) or deleted (type its name): deleting is
+refused while a live or scheduled event uses it (those events are listed),
+and past events keep all their records and the banquet's name.
+
+Upgrading from a version without banquets: nothing is guessed. Existing
+events keep their cameras and records and show "No banquet"; the cameras of
+the old Camera Setup are listed on Banquet Setup as "not in a banquet yet"
+until you move each into its banquet.
+
+**Several events at once.** Each live event has its own camera workers,
+counting, guest IDs (`GUEST_001` in every event), people, photos, activity
+and live page; switching between events in the browser never stops any of
+them. The camera processor shares one detection model between events but
+nothing else, and never opens the same physical camera twice: an event that
+would need a camera another live event is using shows it as *In use* (and
+Start Event Now asks before ending the other event). If the computer can't
+keep up with all live cameras, the event's Live Cameras page and card show a
+warning (end an event, disable a camera or lower `DETECTION_FPS`).
 
 * **Live cameras** shows every camera of the event in a grid (or one at a time, or full
   screen) with its live video, status (ONLINE / CONNECTING / OFFLINE /
@@ -633,8 +660,9 @@ headcounter/
   storage.py     People folders on disk (atomic writes)
   people_api.py  People page and review queue API
   event_people_api.py  one event's overview, guests, profiles, photos, export
-  camera_setup.py      permanent Camera Setup; copies cameras into new events
-  camera_setup_api.py  Camera Setup API
+  banquets.py          banquet halls (Banquet Setup): create, rename, safe delete
+  camera_setup.py      each banquet's permanent cameras; copies them into new events
+  camera_setup_api.py  Banquet Setup API (banquets and their cameras)
   pipeline.py    main loop, camera workers, health, checkpoints
   camera_manager.py  add/edit/remove cameras (database; YAML for replays), link checks and masking
   events.py      live hub and activity events

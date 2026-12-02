@@ -1,11 +1,13 @@
 /* Headcounter dashboard. Plain JavaScript, no build step.
  *
  * Two levels (see docs/design-system.md):
- *   app:   #/events, #/cameras (Camera Setup), #/settings
+ *   app:   #/events, #/banquets (Banquet Setup), #/banquets/<banquet-id> (its cameras), #/settings
  *   event: #/e/<event-id>/overview | live | people | people/<GUEST_001> | people/review | activity | settings
- * Live data: /ws/cameras (camera health, person boxes, activity of the running
- * event). Video: /api/cameras/<id>/stream (MJPEG). Everything shown comes from
- * the server; nothing here is simulated.
+ * Several events can be live at once (one per banquet). Live data:
+ * /ws/cameras?event=<event-id> (camera health, person boxes and activity of
+ * the event being viewed; each live event has its own feed). Video:
+ * /api/cameras/<id>/stream?event=<event-id> (MJPEG). Everything shown comes
+ * from the server; nothing here is simulated.
  */
 "use strict";
 
@@ -31,8 +33,9 @@ async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
   if (!r.ok) {
     let msg = r.statusText || `Error ${r.status}`;
-    try { const d = await r.json(); msg = typeof d.detail === "string" ? d.detail : msg; } catch (e) { /* not json */ }
-    const err = new Error(msg); err.status = r.status; throw err;
+    let detail = null;
+    try { const d = await r.json(); detail = d.detail; msg = typeof d.detail === "string" ? d.detail : (d.detail && d.detail.message) || msg; } catch (e) { /* not json */ }
+    const err = new Error(msg); err.status = r.status; err.detail = detail; throw err;
   }
   return r.status === 204 ? null : r.json();
 }
@@ -133,23 +136,23 @@ applyCountMode(document.documentElement.dataset.count);
 
 /* -------------------------------------------------------------------- state */
 const S = {
-  events: [], running: null, loaded: false, loadError: "",
+  events: [], running: null, runningSet: new Set(), loaded: false, loadError: "",
   tz: "Asia/Kolkata",  // the venue time zone (from the server): all event dates and times use it
   procOnline: false,
-  live: {}, dets: {}, feed: [], summary: {},   // the running event's live data (from /ws/cameras)
-  ws: null,
+  live: {}, dets: {}, feed: [], summary: {},   // live data of the event being viewed (from /ws/cameras?event=)
+  ws: null, wsEvent: null,
   view: null,          // the route being shown
   cleanups: [],        // run when leaving a view
   eventCams: [],       // cameras of the event being shown
-  setupCams: null,     // Camera Setup (for the Create Event note)
+  banquets: null,      // Banquet Setup (for Create Event and the Events page)
 };
 const evBySlug = (slug) => S.events.find((e) => e.slug === slug) || null;
-const isRunning = (slug) => !!slug && S.running === slug;
+const isRunning = (slug) => !!slug && S.runningSet.has(slug);
 const ROLE = { entry: "Entry", exit: "Exit", monitoring: "Monitoring" };
 const STATUS = {
   running: ["Running", "ok"], setup: ["Not started", ""], stopped: ["Stopped", ""],
   ONLINE: ["Online", "ok"], CONNECTING: ["Connecting", "warn"], OFFLINE: ["Offline", "bad"], DISABLED: ["Disabled", ""],
-  "EVENT STOPPED": ["Not running", ""], TESTED: ["Tested", "ok"], "TEST FAILED": ["Test failed", "bad"], "NOT TESTED": ["Not tested", "warn"],
+  "EVENT STOPPED": ["Not running", ""], "IN USE": ["In use by another event", "warn"], TESTED: ["Tested", "ok"], "TEST FAILED": ["Test failed", "bad"], "NOT TESTED": ["Not tested", "warn"],
   inside: ["Inside", "ok"], exited: ["Left", ""], unknown: ["Not sure", "warn"],
 };
 /* Event lifecycle (events.phase from the server). */
@@ -195,6 +198,9 @@ const ICON_PATHS = {
   pin: "M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
   up: "M6 15l6-6 6 6",
   down: "M6 9l6 6 6-6",
+  hall: "M3 20h18M5 20V10l7-5 7 5v10M9 20v-5h6v5M9 11h.01M15 11h.01",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+  warn: "M12 4l9 16H3zM12 10v4M12 17h.01",
 };
 function icon(name, cls = "i") {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -262,7 +268,8 @@ function tickClock() {
 async function loadEvents() {
   try {
     const d = await api("/api/event-registry");
-    S.events = d.events; S.running = d.running; S.loaded = true; S.loadError = "";
+    S.events = d.events; S.running = d.running; S.runningSet = new Set(d.running_events || (d.running ? [d.running] : []));
+    S.loaded = true; S.loadError = "";
     if (d.timezone && d.timezone !== S.tz) { S.tz = d.timezone; tickClock(); }
   } catch (e) { S.loadError = e.message; }
   renderNav();
@@ -276,13 +283,19 @@ function setProcessor(online) {
 const camName = (id) => (S.eventCams.find((c) => c.id === id) || {}).name || (S.live[id] || {}).name || id;
 const camZone = (id) => { const c = S.eventCams.find((x) => x.id === id); return c ? c.location || c.name || c.id : id; };
 
-/* Live connection (always on: processor status, activity and boxes for the running event). */
+/* Live connection (always on: processor status, plus activity and boxes of
+ * the event being viewed). Each live event has its own feed, so opening one
+ * event never mixes in another's cameras, and never affects its processing. */
 const liveListeners = new Set();
-function connectCameras() {
-  if (S.ws && S.ws.readyState <= 1) return;
-  const ws = new WebSocket(wsUrl("/ws/cameras"));
+function connectCameras(event = S.wsEvent || "") {
+  if (S.ws && S.ws.readyState <= 1 && S.wsEvent === event) return;
+  if (S.ws) { const old = S.ws; S.ws = null; old.onclose = null; old.onmessage = null; try { old.close(); } catch (e) { /* closed */ } }
+  if (S.wsEvent !== event) { S.live = {}; S.dets = {}; S.feed = []; S.summary = {}; }
+  S.wsEvent = event;
+  const ws = new WebSocket(wsUrl(event ? `/ws/cameras?event=${enc(event)}` : "/ws/cameras"));
   S.ws = ws;
   ws.onmessage = (e) => {
+    if (S.ws !== ws) return;
     const m = JSON.parse(e.data);
     if (m.type === "state") {
       setProcessor(m.processor_online);
@@ -300,7 +313,7 @@ function connectCameras() {
     }
     for (const fn of liveListeners) { try { fn(m); } catch (err) { console.error(err); } }
   };
-  ws.onclose = () => { setProcessor(false); setTimeout(connectCameras, 3000); };
+  ws.onclose = () => { if (S.ws !== ws) return; setProcessor(false); setTimeout(() => { if (S.ws === ws) { S.ws = null; connectCameras(); } }, 3000); };
 }
 function onLive(fn) { liveListeners.add(fn); S.cleanups.push(() => liveListeners.delete(fn)); }
 function every(ms, fn) { const t = setInterval(fn, ms); S.cleanups.push(() => clearInterval(t)); }
@@ -314,7 +327,8 @@ function parseRoute() {
     const sub = parts[2] || "overview";
     return { level: "event", slug: parts[1], page: ["overview", "live", "people", "activity", "settings"].includes(sub) ? sub : "overview", rest: parts.slice(3), q };
   }
-  if (["events", "cameras", "settings"].includes(parts[0])) return { level: "app", page: parts[0], rest: parts.slice(1), q };
+  if (parts[0] === "cameras") return { level: "app", page: "banquets", rest: [], q, redirect: "#/banquets" };  // old Camera Setup link
+  if (["events", "banquets", "settings"].includes(parts[0])) return { level: "app", page: parts[0], rest: parts.slice(1), q };
   if (parts[0] === "create") return { level: "app", page: "events", rest: [], q, create: true };
   return null;
 }
@@ -334,15 +348,17 @@ function route() {
   const r = parseRoute();
   if (!r) { history.replaceState(null, "", location.pathname + legacyRoute()); return route(); }
   setDrawer(false);
+  if (r.redirect) { history.replaceState(null, "", location.pathname + r.redirect); return route(); }
+  connectCameras(r.level === "event" ? r.slug : "");
   if (r.create) { history.replaceState(null, "", location.pathname + "#/events"); openWizard(); if (S.view && S.view.page === "events" && S.view.level === "app") return; return route(); }
-  const key = r.level === "event" ? `e/${r.slug}/${r.page}/${r.rest.join("/")}` : r.page;
+  const key = r.level === "event" ? `e/${r.slug}/${r.page}/${r.rest.join("/")}` : `${r.page}/${r.rest.join("/")}`;
   if (S.view && key === lastRouteKey && r.page === "events" && r.level === "app") { S.view.q = r.q; return; }  // only filters changed
   lastRouteKey = key;
   for (const fn of S.cleanups.splice(0)) { try { fn(); } catch (e) { /* ignore */ } }
   S.view = r;
   renderNav();
   const main = $("main"); main.innerHTML = "";
-  const view = r.level === "event" ? renderEventView : { events: renderEvents, cameras: renderCameraSetup, settings: renderSettings }[r.page];
+  const view = r.level === "event" ? renderEventView : { events: renderEvents, banquets: renderBanquets, settings: renderSettings }[r.page];
   view(main, r);
   window.scrollTo(0, 0);
   if (document.activeElement && document.activeElement !== document.body && !main.contains(document.activeElement)
@@ -359,7 +375,7 @@ function renderNav() {
   link("#/events", "Events", "events", "events");
   nav.append(h("button", { type: "button", class: "create", onclick: () => { setDrawer(false); openWizard(); } },
     icon("plus"), h("span", null, "Create Event"), h("span", { class: "plus", "aria-hidden": "true" }, icon("plus"))));
-  link("#/cameras", "Camera Setup", "camera", "cameras");
+  link("#/banquets", "Banquet Setup", "hall", "banquets");
   link("#/settings", "Settings", "settings", "settings");
 }
 function setDrawer(open) {
@@ -420,7 +436,7 @@ function renderEvents(main) {
     h("div", null, h("h1", null, "Events"), h("p", { class: "lede" }, "Every wedding and function, with its own guests, photos and activity. Events start and end on their schedule.")),
     h("div", { class: "actions" }, h("button", { type: "button", class: "btn primary large", onclick: () => openWizard() }, icon("plus"), "Create Event"))));
   const f = readFilters();
-  const search = h("input", { type: "search", name: "q", placeholder: "Search events by name…", "aria-label": "Search events by name", value: f.q, autocomplete: "off", spellcheck: "false" });
+  const search = h("input", { type: "search", name: "q", placeholder: "Search events or banquets…", "aria-label": "Search events by name or banquet", value: f.q, autocomplete: "off", spellcheck: "false" });
   const typeSel = h("select", { name: "type", "aria-label": "Event type" }, h("option", { value: "" }, "All event types"), EVENT_TYPES.map((t) => h("option", { value: t }, t)));
   const statusSel = h("select", { name: "status", "aria-label": "Status" }, STATUS_FILTERS.map(([v, l]) => h("option", { value: v }, l)));
   const dateIn = h("input", { type: "date", name: "date", "aria-label": "Show events on this date", value: f.date });
@@ -445,21 +461,25 @@ function renderEvents(main) {
       return;
     }
     if (!S.events.length) {
-      const n = S.setupCams;
-      body.append(h("div", { class: "card empty" }, h("h2", null, "Create your first event"),
-        h("p", null, `Give it a name, a start and end time, and a photo if you like. It starts by itself and uses ${n === null ? "the cameras from Camera Setup" : n ? `your ${plural(n, "enabled camera")} from Camera Setup` : "the cameras from Camera Setup (none added yet)"}.`),
+      const n = S.banquets === null ? null : S.banquets.length;
+      body.append(h("div", { class: "card empty" }, h("h2", null, n === 0 ? "Start by adding your banquets" : "Create your first event"),
+        h("p", null, n === 0 ? "Add each banquet hall of the venue in Banquet Setup and its CCTV cameras, once. Then create events: each one uses its banquet’s cameras automatically."
+          : "Give it a name, choose its banquet, a start and end time, and a photo if you like. It starts by itself and uses that banquet’s cameras."),
         h("div", { class: "actions", style: "justify-content:center" },
-          h("button", { type: "button", class: "btn primary large", onclick: () => openWizard() }, icon("plus"), "Create Event"),
-          n === 0 ? h("a", { class: "btn large", href: "#/cameras" }, "Set Up Cameras") : null)));
+          n === 0 ? h("a", { class: "btn primary large", href: "#/banquets" }, icon("hall"), "Open Banquet Setup")
+            : h("button", { type: "button", class: "btn primary large", onclick: () => openWizard() }, icon("plus"), "Create Event"))));
       return;
     }
+    const live = S.events.filter((e) => e.status === "running");
+    if (live.length > 1) note.append(h("span", null, `${live.length} events are live now, each with its own cameras and guests.`));
     const q = fl.q.toLowerCase();
-    let list = S.events.filter((e) => (!q || e.name.toLowerCase().includes(q) || (e.host || "").toLowerCase().includes(q))
+    let list = S.events.filter((e) => (!q || e.name.toLowerCase().includes(q) || (e.host || "").toLowerCase().includes(q) || (e.banquet_name || "").toLowerCase().includes(q))
       && (!fl.type || e.event_type === fl.type)
       && (!fl.status || e.phase === fl.status || (fl.status === "live" && ["starting", "ending"].includes(e.phase)))
       && (!fl.date || evDayKey(e) === fl.date));
     const filtered = fl.q || fl.type || fl.status || fl.date;
     if (filtered) {
+      note.innerHTML = "";
       note.append(h("span", null, list.length ? `${plural(list.length, "event")} found` : "No events match these filters."),
         h("button", { type: "button", class: "btn small quiet", onclick: () => { search.value = ""; typeSel.value = ""; statusSel.value = ""; dateIn.value = ""; changed(); } }, "Clear Filters"));
       if (!list.length) return;
@@ -488,8 +508,10 @@ function renderEvents(main) {
         big = String(Number(dayIso.slice(8, 10))).padStart(2, "0");
         title = key === "today" || key === yesterday ? fmtVDayLong(dayIso).replace(/,? \d{4}$/, "") : fmtVMonthYear(dayIso);
       }
-      // The live event (or the first event today) gets the whole row.
-      const feature = key === "today" && evs.length ? evs[0] : null;
+      // The live event (or the first event today) gets the whole row; with
+      // several live events at once (one per banquet) they all share the grid.
+      const liveToday = evs.filter((e) => ["live", "starting"].includes(e.phase)).length;
+      const feature = key === "today" && evs.length && liveToday <= 1 ? evs[0] : null;
       body.append(h("section", { class: `date-group${key === "today" ? " is-today" : ""}`, "aria-label": `${over}, ${key === "upcoming" ? title : fmtVDayLong(dayIso)}` },
         h("div", { class: `date-head${key === "upcoming" ? " no-num" : ""}` }, key === "upcoming" ? null : h("p", { class: "date-num", "aria-hidden": "true" }, big),
           h("p", { class: "overline" }, over), h("h2", null, title), h("span", { class: "count" }, plural(evs.length, "event"))),
@@ -498,7 +520,7 @@ function renderEvents(main) {
   }
   if (S.loaded) draw();
   loadEvents().then(draw);
-  if (S.setupCams === null) api("/api/camera-setup").then((d) => { S.setupCams = d.cameras.filter((c) => c.enabled).length; if (!S.events.length) draw(); }).catch(() => {});
+  if (S.banquets === null) loadBanquets().then(() => { if (!S.events.length) draw(); }).catch(() => {});
   every(10000, () => { if (!openMenuEl) loadEvents().then(draw); });
 }
 function skeletonCard() {
@@ -508,9 +530,11 @@ function skeletonCard() {
 }
 function cameraFigure(ev) {
   if (ev.status === "running") {
-    const online = Object.values(S.live).filter((c) => c.status === "ONLINE").length;
-    const n = ev.enabled_cameras;
-    return [h("b", null, h("span", { class: `dot ${S.procOnline && online ? "on" : "off"}`, "aria-hidden": "true" }), `${S.procOnline ? Math.min(online, n) : 0}/${n}`), "Cameras online"];
+    // Each live event's own cameras, from its latest checkpoint (several events can be live).
+    const fresh = ev.last_checkpoint && Date.now() / 1000 - ev.last_checkpoint < 60;
+    const lc = ev.live_cameras;
+    const n = ev.enabled_cameras, online = fresh && lc ? Math.min(lc.online, n) : 0;
+    return [h("b", null, h("span", { class: `dot ${online ? "on" : "off"}`, "aria-hidden": "true" }), `${online}/${n}`), "Cameras online"];
   }
   return [h("b", null, String(ev.enabled_cameras ?? ev.cameras)), ev.enabled_cameras === 1 ? "Camera" : "Cameras"];
 }
@@ -523,7 +547,9 @@ function eventCard(ev, feature = false) {
   if (ev.phase === "scheduled" && ev.starts_at) note = ev.phase_note || `Starts automatically ${fmtAgoUntil(ev.starts_at)}`;
   else if (ev.phase === "missed") note = "Didn’t run: the computer was off during the scheduled time";
   else if (ev.phase === "error") note = ev.phase_note;
+  if (ev.status === "running" && ev.resource_warning) note = "This computer can’t keep up with all live cameras; open the event for details";
   const bodyEl = h("div", { class: "ev-body" },
+    h("p", { class: "ev-banquet" }, icon("hall"), ev.banquet_name ? ev.banquet_name : "No banquet"),
     h("h3", { class: "ev-name" }, h("a", { href }, ev.name)),
     h("p", { class: "ev-when" }, h("span", { class: "ev-type" }, ev.event_type_label || "Event"), h("span", { class: "sep", "aria-hidden": "true" }, "·"), h("span", null, whenText(ev))),
     feature && ev.host ? h("p", { class: "ev-note" }, `Hosted by ${ev.host}`) : null,
@@ -563,18 +589,31 @@ async function startStop(ev, btn) {
     const ok = await confirmDialog({ title: `End “${ev.name}” now?`, body: [ev.ends_at && ev.ends_at > Date.now() / 1000 ? `It is scheduled to end at ${fmtVTime(ev.ends_at)}. Ending it now stops the cameras and counting.` : "The cameras disconnect and counting stops.", "Guests, photos and totals are kept."], ok: "End Event", danger: true });
     if (!ok) return;
   } else {
-    const other = S.running && S.running !== ev.slug ? evBySlug(S.running) : null;
     const body = [];
-    if (other) body.push(`Only one event runs at a time, so “${other.name}” will end first. Its guests and photos are kept.`);
+    const others = S.events.filter((e) => e.status === "running" && e.slug !== ev.slug);
+    if (others.length) body.push(`${others.length === 1 ? `“${others[0].name}” is` : `${others.length} other events are`} live too and keep running: each event has its own cameras, guests and counts.`);
     if (ev.phase === "scheduled" && ev.starts_at > Date.now() / 1000) body.push(`It is scheduled to start ${fmtAgoUntil(ev.starts_at)}. Starting now begins counting straight away${ev.ends_at ? `; it still ends at ${fmtVTime(ev.ends_at)}` : ""}.`);
     else if (ev.ends_at && ev.ends_at <= Date.now() / 1000) body.push("Its scheduled end time has passed, so it will keep running until you end it.");
     else body.push("The event’s cameras connect within a few seconds.");
-    const ok = await confirmDialog({ title: `Start “${ev.name}” now?`, body, ok: other ? "End the Other and Start" : "Start Event" });
+    const ok = await confirmDialog({ title: `Start “${ev.name}” now?`, body, ok: "Start Event" });
     if (!ok) return;
   }
   if (btn) { btn.disabled = true; btn.textContent = running ? "Ending…" : "Starting…"; }
   try { await post(`/api/event-registry/${enc(ev.slug)}/${running ? "stop" : "start"}`); toast(running ? "Event ended. Totals are kept." : "Event starting: cameras connect within a few seconds"); }
-  catch (e) { toast(e.message); }
+  catch (e) {
+    const conflicts = e.status === 409 && e.detail && e.detail.conflicts;
+    if (conflicts && conflicts.length) {
+      // A camera can serve one live event at a time (same banquet, or a shared camera).
+      const names = conflicts.map((c) => `“${c.name}”`).join(", ");
+      const go = await confirmDialog({ title: `${ev.name} needs cameras that are in use`,
+        body: [h("p", null, e.message), h("p", null, `End ${names} and start “${ev.name}”? Guests, photos and totals of ${conflicts.length === 1 ? "that event" : "those events"} are kept.`)],
+        ok: `End ${conflicts.length === 1 ? "It" : "Them"} and Start`, danger: true });
+      if (go) {
+        try { await post(`/api/event-registry/${enc(ev.slug)}/start`, { end_conflicting: true }); toast("Event starting: cameras connect within a few seconds"); }
+        catch (x) { toast(x.message); }
+      }
+    } else toast(e.message);
+  }
   await loadEvents(); lastRouteKey = ""; route();
 }
 async function deleteEvent(ev) {
@@ -584,7 +623,7 @@ async function deleteEvent(ev) {
     title: "Delete Event?",
     body: [h("p", null, h("b", null, ev.name), ev.status === "running" ? " is live now. It will be ended first, then deleted." : " will be deleted permanently. This can’t be undone."),
       h("p", { style: "margin-top:12px" }, "This permanently deletes:"), h("ul", null, items.map((t) => h("li", null, t))),
-      h("p", { style: "margin-top:12px" }, "Camera Setup and other events are not affected.")],
+      h("p", { style: "margin-top:12px" }, "Banquet Setup and other events, including events that are live now, are not affected.")],
     ok: "Delete Event", danger: true, typeWord: ev.name, typeLabel: "Type the event name to confirm",
   });
   if (!ok) return;
@@ -605,7 +644,7 @@ function skeletonRows(n) { return Array.from({ length: n }, () => h("div", { cla
  * (X or Esc), so Back, closing and reopening never lose anything. */
 const COVER_MAX_MB = 15;
 const COVER_TYPES = { "image/jpeg": "JPG", "image/png": "PNG", "image/webp": "WEBP" };
-const WZ = { step: 1, file: null, url: null, x: 50, y: 50, w: 0, h: 0, busy: false, requestId: null, prevStart: "", touched: false };
+const WZ = { step: 1, file: null, url: null, x: 50, y: 50, w: 0, h: 0, busy: false, requestId: null, prevStart: "", touched: false, banquet: null };
 const wz = $("wizard"), wf1 = $("wz-form-1"), wf2 = $("wz-form-2");
 function newRequestId() { const a = new Uint8Array(16); crypto.getRandomValues(a); return Array.from(a, (x) => x.toString(16).padStart(2, "0")).join(""); }
 wf1.event_type.append(...EVENT_TYPES.map((t) => h("option", { value: t }, t)));
@@ -641,14 +680,14 @@ function wzDefaults() {
   WZ.prevStart = day;
 }
 function wzDirty() {
-  return !!(wf1.name.value.trim() || wf1.host.value.trim() || wf1.event_type.value || WZ.file || WZ.touched);
+  return !!(wf1.name.value.trim() || wf1.host.value.trim() || wf1.event_type.value || WZ.file || WZ.touched || WZ.banquet);
 }
 function wzReset() {
   wf1.reset(); wf2.reset(); clearPhoto();
   for (const el of wf1.querySelectorAll(".err")) el.textContent = "";
   for (const el of wf1.querySelectorAll("[aria-invalid]")) el.removeAttribute("aria-invalid");
   $("wz-other-wrap").hidden = true; $("wz-error").textContent = "";
-  WZ.requestId = null; WZ.touched = false;
+  WZ.requestId = null; WZ.touched = false; WZ.banquet = null; bqClose();
   wzDefaults(); wzSummary(); wzStep(1, false);
 }
 function openWizard() {
@@ -660,7 +699,8 @@ function openWizard() {
   wz.showModal();
   wzStep(WZ.step, false);
   (WZ.step === 1 ? wf1.name : $("wz-title-2")).focus();
-  api("/api/camera-setup").then((d) => { S.setupCams = d.cameras.filter((c) => c.enabled).length; wzSummary(); }).catch(() => {});
+  loadBanquets().then(() => { bqReady(); wzSummary(); }).catch(() => bqReady());
+  bqReady();
 }
 function wzStep(n, animate = true) {
   const back = n < WZ.step;
@@ -685,6 +725,7 @@ function wzValues() {
   const v = {};
   for (const k of ["name", "host", "start_date", "start_time", "end_date", "end_time", "event_type", "event_type_other"]) v[k] = (wf1[k].value || "").trim();
   v.name = v.name.replace(/\s+/g, " "); v.host = v.host.replace(/\s+/g, " ");
+  v.banquet_id = WZ.banquet;
   if (v.event_type !== "Other") v.event_type_other = "";
   return v;
 }
@@ -693,6 +734,7 @@ function wzCheck(v) {
   if (!v.name) e.name = "Give the event a name.";
   else if (v.name.length < 2) e.name = "The name needs at least 2 characters.";
   if (!v.host) e.host = "Add who the event is for, for example the family’s name.";
+  if (!v.banquet_id) e.banquet = S.banquets && !S.banquets.some((b) => b.selectable) ? "Add a banquet in Banquet Setup first." : "Choose the banquet where the event takes place.";
   const s = venueEpoch(v.start_date, v.start_time), t = venueEpoch(v.end_date, v.end_time);
   if (s === null) e.start = "Choose the start date and time.";
   if (t === null) e.end = "Choose the end date and time.";
@@ -705,7 +747,7 @@ function wzCheck(v) {
   else if (v.event_type === "Other" && !v.event_type_other) e.other = "Describe the event in a few words.";
   return { errors: e, start: s, end: t };
 }
-const ERR_FIELDS = { name: ["name"], host: ["host"], start: ["start_date", "start_time"], end: ["end_date", "end_time"], type: ["event_type"], other: ["event_type_other"] };
+const ERR_FIELDS = { name: ["name"], host: ["host"], banquet: ["banquet"], start: ["start_date", "start_time"], end: ["end_date", "end_time"], type: ["event_type"], other: ["event_type_other"] };
 function wzShowErrors(errors, only = null) {
   for (const [key, fields] of Object.entries(ERR_FIELDS)) {
     if (only && !only.includes(key)) continue;
@@ -719,8 +761,9 @@ function wzSummary() {
   if (start === null || end === null || end <= start) { box.hidden = true; return; }
   const now = Date.now() / 1000;
   const sameDay = dayKey(start) === dayKey(end);
-  const n = S.setupCams;
-  const cams = n === null ? "the enabled cameras from Camera Setup" : n ? `your ${plural(n, "enabled camera")} from Camera Setup` : "no cameras yet (add them in Camera Setup before it starts)";
+  const b = (S.banquets || []).find((x) => x.banquet_id === WZ.banquet);
+  const cams = !b ? "the cameras of the banquet you choose" : b.enabled_cameras ? `${b.name}’s ${plural(b.enabled_cameras, "enabled camera")}`
+    : `${b.name}, which has no enabled cameras yet (add them in Banquet Setup before it starts)`;
   box.hidden = false; box.innerHTML = "";
   box.append(icon("clock"), h("p", null,
     start <= now && end > now ? h("b", null, "Starts as soon as it’s created") : h("b", null, `Starts ${fmtVDay(start)} at ${fmtVTime(start)}`),
@@ -771,6 +814,71 @@ $("wz-cancel").onclick = async () => {
 };
 wz.addEventListener("close", () => { if (!WZ.busy) $("wz-error").textContent = ""; });
 wz.addEventListener("cancel", (e) => { if (WZ.busy) e.preventDefault(); });
+
+/* ---- banquet: a searchable list of the banquets from Banquet Setup */
+async function loadBanquets() {
+  const d = await api("/api/banquets");
+  S.banquets = d.banquets; S.unassignedCams = d.unassigned_cameras || [];
+  return S.banquets;
+}
+const bqInput = $("wz-banquet"), bqList = $("wz-banquet-list");
+let bqActive = -1, bqShown = [];
+function bqReady() {
+  const choices = (S.banquets || []).filter((b) => b.selectable);
+  const none = S.banquets !== null && !choices.length;
+  $("wz-banquet-empty").hidden = !none;
+  bqInput.closest(".combo-box").hidden = none; $("wz-banquet-hint").hidden = none;
+  if (none) $("wz-banquet-empty").firstChild.textContent = S.banquets.length ? "No active banquets. Activate one, or add a banquet, in Banquet Setup." : "No banquets have been created yet.";
+  if (WZ.banquet && !choices.some((b) => b.banquet_id === WZ.banquet)) { WZ.banquet = null; bqInput.value = ""; }
+  const chosen = choices.find((b) => b.banquet_id === WZ.banquet);
+  if (chosen && document.activeElement !== bqInput) bqInput.value = chosen.name;
+  bqInput.placeholder = S.banquets === null ? "Loading banquets…" : "Search your banquets…";
+}
+function bqClose() { bqList.hidden = true; bqInput.setAttribute("aria-expanded", "false"); bqInput.removeAttribute("aria-activedescendant"); bqActive = -1; }
+function bqOpen() {
+  const q = bqInput.value.trim().toLowerCase();
+  const chosen = (S.banquets || []).find((b) => b.banquet_id === WZ.banquet);
+  const all = (S.banquets || []).filter((b) => b.selectable);
+  bqShown = chosen && chosen.name.toLowerCase() === q ? all : all.filter((b) => !q || b.name.toLowerCase().includes(q));
+  bqList.innerHTML = "";
+  if (!bqShown.length) bqList.append(h("li", { class: "combo-none", role: "presentation" }, S.banquets === null ? "Loading…" : `No banquet called “${bqInput.value.trim()}”`));
+  bqShown.forEach((b, i) => {
+    const li = h("li", { id: `wz-bq-${i}`, role: "option", "aria-selected": String(b.banquet_id === WZ.banquet) },
+      h("span", { class: "combo-name" }, b.name),
+      h("span", { class: "combo-meta" }, b.enabled_cameras ? plural(b.enabled_cameras, "camera") : "No cameras yet", b.live_events ? ` · ${b.live_events} live now` : ""));
+    li.addEventListener("pointerdown", (e) => { e.preventDefault(); bqPick(b); });
+    bqList.append(li);
+  });
+  bqList.hidden = false; bqInput.setAttribute("aria-expanded", "true");
+  bqMove(Math.max(0, bqShown.findIndex((b) => b.banquet_id === WZ.banquet)), false);
+}
+function bqMove(i, scroll = true) {
+  if (!bqShown.length) return;
+  bqActive = (i + bqShown.length) % bqShown.length;
+  bqList.querySelectorAll("[role=option]").forEach((li, j) => li.classList.toggle("active", j === bqActive));
+  bqInput.setAttribute("aria-activedescendant", `wz-bq-${bqActive}`);
+  if (scroll) $(`wz-bq-${bqActive}`).scrollIntoView({ block: "nearest" });
+}
+function bqPick(b) {
+  WZ.banquet = b.banquet_id; WZ.touched = true; bqInput.value = b.name; bqClose();
+  if ($("err-banquet").textContent) wzShowErrors(wzCheck(wzValues()).errors, ["banquet"]);
+  wzSummary();
+}
+bqInput.addEventListener("focus", () => { if (S.banquets) bqOpen(); });
+bqInput.addEventListener("click", () => { if (bqList.hidden) bqOpen(); });
+bqInput.addEventListener("input", () => {
+  const exact = (S.banquets || []).find((b) => b.selectable && b.name.toLowerCase() === bqInput.value.trim().toLowerCase());
+  WZ.banquet = exact ? exact.banquet_id : null;
+  bqOpen();
+});
+bqInput.addEventListener("blur", () => { bqClose(); bqReady(); });
+bqInput.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown") { e.preventDefault(); if (bqList.hidden) bqOpen(); else bqMove(bqActive + 1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); if (bqList.hidden) bqOpen(); else bqMove(bqActive - 1); }
+  else if (e.key === "Enter" && !bqList.hidden) { e.preventDefault(); if (bqShown[bqActive]) bqPick(bqShown[bqActive]); }
+  else if (e.key === "Escape" && !bqList.hidden) { e.preventDefault(); e.stopPropagation(); bqClose(); }
+});
+$("wz-open-banquets").addEventListener("click", () => wz.close());  // the details are kept for when the host comes back
 
 /* ---- step 2: photo */
 const drop = $("wz-drop"), fileIn = $("wz-file");
@@ -916,71 +1024,216 @@ async function wzCreate(withPhoto) {
 $("wz-create").onclick = () => wzCreate(true);
 $("wz-skip").onclick = () => wzCreate(false);
 
-/* ========================================================== CAMERA SETUP */
-function renderCameraSetup(main) {
+/* ========================================================= BANQUET SETUP */
+/* Banquets are the venue's halls. Each has its own permanent cameras, set up
+ * once; every event held in a banquet copies its enabled cameras. */
+function renderBanquets(main, r) {
+  if (r.rest[0]) return renderBanquet(main, r.rest[0]);
   const page = h("div", { class: "page" });
   page.append(h("header", { class: "page-head" },
-    h("div", null, h("h1", null, "Camera Setup"),
-      h("p", { class: "lede" }, "The venue’s cameras, set up once. Every new event copies the enabled cameras, so changes here never affect an event that already exists or is running.")),
-    h("div", { class: "actions" }, h("button", { type: "button", class: "btn primary", onclick: () => openCameraDialog({ mode: "setup", cam: null, onSaved: load }) }, "Add camera"))));
+    h("div", null, h("h1", null, "Banquet Setup"),
+      h("p", { class: "lede" }, "Manage your banquet halls and their permanently assigned CCTV cameras.")),
+    h("div", { class: "actions" }, h("button", { type: "button", class: "btn primary large", onclick: () => openBanquetDialog(null, load) }, icon("plus"), "Add Banquet"))));
+  const loose = h("div");
+  const body = h("div", { class: "bq-grid" }, Array.from({ length: 3 }, () => h("div", { class: "bq-card skel-card", "aria-hidden": "true" }, h("div", { class: "bq-top" }), h("div", { class: "bq-body" }, h("div", { class: "skel-line", style: "width:60%;height:24px" }), h("div", { class: "skel-line", style: "width:40%" })))));
+  page.append(loose, body); main.append(page);
+  async function load() {
+    try { await loadBanquets(); } catch (e) { body.innerHTML = ""; body.append(h("div", { class: "error-box" }, `Could not load banquets: ${e.message}`)); return; }
+    body.innerHTML = ""; loose.innerHTML = "";
+    if (S.unassignedCams && S.unassignedCams.length) loose.append(unassignedCard(S.unassignedCams, load));
+    if (!S.banquets.length) {
+      body.append(h("div", { class: "card empty bq-empty" }, h("h2", null, "Add your first banquet"),
+        h("p", null, "Create one banquet for each hall of the venue, for example Grand Ballroom or Banquet 1. Then add its cameras once: every event in that banquet uses them automatically."),
+        h("button", { type: "button", class: "btn primary large", onclick: () => openBanquetDialog(null, load) }, icon("plus"), "Add Banquet")));
+      return;
+    }
+    for (const b of S.banquets) body.append(banquetCard(b, load));
+  }
+  load();
+  every(15000, () => { if (!openMenuEl && !$("bq-dialog").open) load(); });
+}
+function banquetCard(b, reload) {
+  const href = `#/banquets/${enc(b.banquet_id)}`;
+  const menuBtn = h("button", { type: "button", class: "ev-menu-btn", "aria-label": `More actions for ${b.name}`, "aria-haspopup": "menu", "aria-expanded": "false" }, icon("more"));
+  menuBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); showMenu(menuBtn, banquetMenuItems(b, reload)); };
+  const status = b.live_events ? h("span", { class: "chip ok pulse" }, b.live_events === 1 ? "Event live" : `${b.live_events} events live`)
+    : b.status === "inactive" ? h("span", { class: "chip" }, "Inactive") : h("span", { class: "chip sky" }, "Active");
+  return h("article", { class: `bq-card${b.status === "inactive" ? " off" : ""}` },
+    h("div", { class: "bq-top" }, h("span", { class: "bq-mark", "aria-hidden": "true" }, icon("hall")), status, menuBtn),
+    h("div", { class: "bq-body" },
+      h("h3", { class: "bq-name" }, h("a", { href }, b.name)),
+      h("p", { class: "bq-id mono", title: "Permanent Banquet ID" }, b.banquet_id)),
+    h("div", { class: "ev-stats bq-stats" },
+      h("div", null, h("b", null, `${b.enabled_cameras}${b.cameras !== b.enabled_cameras ? `/${b.cameras}` : ""}`), h("span", null, b.cameras !== b.enabled_cameras ? "Cameras enabled" : b.cameras === 1 ? "Camera" : "Cameras")),
+      h("div", null, h("b", null, String(b.upcoming_events)), h("span", null, "Live or upcoming")),
+      h("div", null, h("b", null, String(b.events)), h("span", null, b.events === 1 ? "Event in total" : "Events in total"))));
+}
+function banquetMenuItems(b, reload) {
+  return [
+    { label: "Open Banquet", icon: "open", href: `#/banquets/${enc(b.banquet_id)}` },
+    { label: "Rename…", icon: "edit", run: () => openBanquetDialog(b, reload) },
+    b.status === "inactive"
+      ? { label: "Make Active", icon: "play", run: () => setBanquetStatus(b, "active", reload) }
+      : { label: "Make Inactive", icon: "stop", run: () => setBanquetStatus(b, "inactive", reload) },
+    "-",
+    { label: "Delete Banquet…", icon: "trash", danger: true, run: () => deleteBanquet(b, () => { if (S.view && S.view.rest && S.view.rest[0]) location.hash = "#/banquets"; else reload(); }) },
+  ];
+}
+async function setBanquetStatus(b, status, reload) {
+  try { await api(`/api/banquets/${enc(b.banquet_id)}`, { method: "PUT", body: JSON.stringify({ status }) });
+    toast(status === "active" ? `${b.name} can be chosen for new events again` : `${b.name} is inactive: new events can’t choose it`); }
+  catch (e) { toast(e.message); }
+  reload();
+}
+function openBanquetDialog(b, onSaved) {
+  const d = $("bq-dialog"), f = $("bq-form");
+  $("bq-title").textContent = b ? `Rename ${b.name}` : "Add a banquet";
+  $("bq-sub").textContent = b ? "The Banquet ID stays the same, and events keep their records. Past events show the new name too."
+    : "A banquet hall of your venue. You add its CCTV cameras once, and every event held there uses them automatically.";
+  $("bq-save").textContent = b ? "Save Name" : "Create Banquet";
+  $("bq-error").textContent = "";
+  f.name.value = b ? b.name : "";
+  const requestId = newRequestId();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const name = f.name.value.trim().replace(/\s+/g, " ");
+    if (!name) { $("bq-error").textContent = "Enter the banquet name."; f.name.focus(); return; }
+    $("bq-save").disabled = true;
+    try {
+      const saved = b ? await api(`/api/banquets/${enc(b.banquet_id)}`, { method: "PUT", body: JSON.stringify({ name }) })
+        : await post("/api/banquets", { name, request_id: requestId });
+      d.close();
+      toast(b ? `Renamed to ${saved.name}` : `${saved.name} created. Add its cameras next.`);
+      if (!b) location.hash = `#/banquets/${enc(saved.banquet_id)}`; else onSaved && onSaved();
+      loadEvents();
+    } catch (x) { $("bq-error").textContent = x.message; }
+    finally { $("bq-save").disabled = false; }
+  };
+  d.showModal(); f.name.focus(); f.name.select();
+}
+async function deleteBanquet(b, done) {
+  const ok = await confirmDialog({
+    title: `Delete ${b.name}?`,
+    body: [h("p", null, "Its permanent cameras are removed from Banquet Setup."),
+      h("p", { style: "margin-top:8px" }, b.events ? `Its ${plural(b.events, "past event")} keep${b.events === 1 ? "s" : ""} everything: guests, photos, counts and their own copy of the cameras.` : "No event has used it yet."),
+      b.upcoming_events ? h("p", { style: "margin-top:8px" }, h("b", null, `It can’t be deleted while ${plural(b.upcoming_events, "event")} ${b.upcoming_events === 1 ? "is" : "are"} live or scheduled in it.`)) : null],
+    ok: "Delete Banquet", danger: true, typeWord: b.name, typeLabel: "Type the banquet name to confirm",
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/banquets/${enc(b.banquet_id)}`, { method: "DELETE", body: JSON.stringify({ confirm: b.name }) });
+    toast(`${b.name} deleted`);
+  } catch (e) {
+    const evs = e.detail && e.detail.events;
+    if (evs && evs.length) {
+      await confirmDialog({ title: `${b.name} is still in use`, body: [h("p", null, "End or reschedule these events first:"),
+        h("ul", null, evs.map((x) => h("li", null, h("a", { href: `#/e/${enc(x.slug)}/overview`, onclick: () => $("confirm-dialog").close() }, x.name), ` (${(PHASE[x.phase] || [x.phase])[0]})`)))], ok: "OK" });
+    } else toast(`Not deleted: ${e.message}`);
+    return;
+  }
+  done && done();
+}
+function unassignedCard(cams, reload) {
+  const choices = (S.banquets || []).filter((b) => b.status !== "deleted");
+  return h("section", { class: "card notice bq-loose", "aria-label": "Cameras not in a banquet yet" },
+    h("div", null, h("p", { class: "overline" }, "From the old Camera Setup"),
+      h("h2", null, `${plural(cams.length, "camera")} not in a banquet yet`),
+      h("p", { class: "muted" }, "Move each camera into the banquet it belongs to. Nothing is guessed, and events that already used these cameras keep their own copy.")),
+    h("ul", { class: "loose-list" }, cams.map((c) => {
+      const sel = h("select", { "aria-label": `Banquet for ${c.name}` }, h("option", { value: "" }, choices.length ? "Choose a banquet…" : "Add a banquet first"), choices.map((b) => h("option", { value: b.banquet_id }, b.name)));
+      const btn = h("button", { type: "button", class: "btn small", disabled: true }, "Move");
+      sel.onchange = () => { btn.disabled = !sel.value; };
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try { await post(`/api/banquets/${enc(sel.value)}/adopt`, { ids: [c.id] }); toast(`${c.name} moved to ${sel.selectedOptions[0].textContent}`); }
+        catch (e) { toast(e.message); }
+        reload();
+      };
+      return h("li", null, h("span", { class: "loose-name" }, h("b", null, c.name), c.location ? zoneBadge(c.location) : null, h("span", { class: "muted" }, ROLE[c.role] || c.role)), h("span", { class: "loose-move" }, sel, btn));
+    })));
+}
+async function renderBanquet(main, slug) {
+  const page = h("div", { class: "page" });
+  main.append(page);
+  const head = h("header", { class: "page-head" });
   const body = h("div", { class: "cam-list" }, skeletonRows(3));
-  page.append(body); main.append(page);
+  page.append(h("a", { class: "back-link", href: "#/banquets" }, icon("back"), "Banquet Setup"), head, body);
+  let b = null;
+  const ctx = (cam) => ({ mode: "banquet", banquet: slug, banquetName: b ? b.name : "", cam, onSaved: load });
   async function load() {
     let d;
-    try { d = await api("/api/camera-setup"); } catch (e) { body.innerHTML = ""; body.append(h("div", { class: "error-box" }, `Could not load cameras: ${e.message}`)); return; }
-    setProcessor(d.processor_online);
+    try { d = await api(`/api/banquets/${enc(slug)}/cameras`); }
+    catch (e) {
+      head.innerHTML = ""; body.innerHTML = "";
+      body.append(h("div", { class: "card empty" }, h("h2", null, e.status === 404 ? "Banquet not found" : "Couldn’t load this banquet"), h("p", null, e.status === 404 ? "It doesn’t exist or was deleted." : e.message), h("a", { class: "btn", href: "#/banquets" }, "Back to Banquet Setup")));
+      return;
+    }
+    if (S.view && S.view.rest && S.view.rest[0] !== slug) return;
+    b = d.banquet;
+    setProcessor(d.processor_online || S.procOnline);
+    head.innerHTML = "";
+    head.append(h("div", null, h("p", { class: "overline" }, "Banquet"), h("h1", null, b.name),
+      h("p", { class: "lede" }, "The cameras permanently assigned to this banquet. Every new event in ", h("b", null, b.name), " uses the enabled ones automatically; events that already exist keep their own copy.")),
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "btn", onclick: () => openBanquetDialog(b, load) }, icon("edit"), "Rename"),
+      (() => { const m = h("button", { type: "button", class: "btn", "aria-label": `More actions for ${b.name}`, "aria-haspopup": "menu", "aria-expanded": "false" }, icon("more")); m.onclick = () => showMenu(m, banquetMenuItems(b, load).slice(2)); return m; })(),
+      h("button", { type: "button", class: "btn primary", onclick: () => openCameraDialog(ctx(null)) }, icon("plus"), "Add Camera")));
     body.innerHTML = "";
+    if (b.status === "inactive") body.append(h("div", { class: "banner" }, h("p", null, `${b.name} is inactive, so new events can’t choose it. Its cameras and past events are kept.`),
+      h("button", { type: "button", class: "btn small", onclick: () => setBanquetStatus(b, "active", load) }, "Make Active")));
     if (!d.cameras.length) {
-      body.append(h("div", { class: "card empty" }, h("h2", null, "No cameras yet"),
-        h("p", null, "Add each CCTV camera once. You need its RTSP link from the recorder, for example:"),
+      body.append(h("div", { class: "card empty" }, h("h2", null, `No cameras in ${b.name} yet`),
+        h("p", null, "Add each CCTV camera of this banquet once. You need its RTSP link from the recorder, for example:"),
         h("ol", null,
           h("li", null, "Hikvision sub-stream: ", h("span", { class: "mono" }, "rtsp://user:password@192.168.1.64:554/Streaming/Channels/102")),
           h("li", null, "Dahua sub-stream: ", h("span", { class: "mono" }, "rtsp://user:password@192.168.1.108:554/cam/realmonitor?channel=1&subtype=1")),
           h("li", null, "Choose Entry for the door guests come in by, Exit for the way out, Monitoring for the hall or buffet.")),
-        h("button", { type: "button", class: "btn primary", onclick: () => openCameraDialog({ mode: "setup", cam: null, onSaved: load }) }, "Add your first camera")));
+        h("button", { type: "button", class: "btn primary", onclick: () => openCameraDialog(ctx(null)) }, icon("plus"), "Add Camera")));
       return;
     }
-    d.cameras.forEach((c, i) => body.append(setupRow(c, i, d.cameras, load)));
+    const base = `/api/banquets/${enc(slug)}/cameras`;
+    d.cameras.forEach((c, i) => body.append(setupRow(c, i, d.cameras, load, base, () => openCameraDialog(ctx(c)), b.name)));
   }
   load();
-  every(15000, load);
+  every(15000, () => { if (!openMenuEl && !dlg.open) load(); });
 }
-function setupRow(c, i, all, reload) {
+function setupRow(c, i, all, reload, base, edit, banquetName) {
   const move = async (delta) => {
     const ids = all.map((x) => x.id); const j = i + delta;
     [ids[i], ids[j]] = [ids[j], ids[i]];
-    await post("/api/camera-setup/order", { ids }); reload();
+    await post(`${base}/order`, { ids }); reload();
   };
   const tested = c.test && c.test.at ? `${c.test.ok ? "Worked" : "Failed"} ${fmtAgo(c.test.at)}` : "Never tested";
   const usedBy = (c.events || []).length;
   const testBtn = h("button", { type: "button", class: "btn small" }, "Test");
   testBtn.onclick = async () => {
     testBtn.disabled = true; testBtn.textContent = "Testing…";
-    try { const r = await post("/api/camera-setup/test", { camera_id: c.id }); toast(r.ok ? `${c.name}: connected, ${r.width}×${r.height}` : `${c.name}: ${r.error}`); }
+    try { const r = await post(`${base}/test`, { camera_id: c.id }); toast(r.ok ? `${c.name}: connected, ${r.width}×${r.height}` : `${c.name}: ${r.error}`); }
     catch (e) { toast(e.message); }
     reload();
   };
   const toggle = h("label", { class: "check" }, h("input", { type: "checkbox", checked: c.enabled, "aria-label": `${c.name} enabled` }), h("span", null, "Enabled"));
   toggle.querySelector("input").onchange = async (e) => {
-    try { await api(`/api/camera-setup/${enc(c.id)}`, { method: "PUT", body: JSON.stringify({ enabled: e.target.checked }) }); } catch (x) { toast(x.message); }
+    try { await api(`${base}/${enc(c.id)}`, { method: "PUT", body: JSON.stringify({ enabled: e.target.checked }) }); } catch (x) { toast(x.message); }
     reload();
   };
+  const connection = c.live_event ? `Live in “${c.live_event.name}”` : tested;
   return h("article", { class: `card cam-row${c.enabled ? "" : " off"}` },
     h("div", { style: "min-width:0" },
       h("h3", null, c.name, c.location ? zoneBadge(c.location) : null, chip(c.status)),
       h("p", { class: "link-text", title: "The password is hidden" }, c.source)),
     h("div", { class: "cam-facts" },
       h("div", null, h("span", null, "Role"), h("b", null, ROLE[c.role] || c.role)),
-      h("div", null, h("span", null, "Last test"), h("b", null, tested)),
+      h("div", null, h("span", null, c.live_event ? "Connection" : "Last test"), h("b", null, connection)),
       h("div", null, h("span", null, "Used by"), h("b", { title: (c.events || []).map((e) => e.name).join(", ") }, usedBy ? plural(usedBy, "event") : "No events yet"))),
     h("div", { class: "row-actions" },
       toggle, testBtn,
-      h("button", { type: "button", class: "btn small", onclick: () => openCameraDialog({ mode: "setup", cam: c, onSaved: reload }) }, "Edit"),
+      h("button", { type: "button", class: "btn small", onclick: edit }, "Edit"),
       h("button", { type: "button", class: "btn small danger-quiet", onclick: async () => {
-        const ok = await confirmDialog({ title: `Delete ${c.name}?`, body: ["It is removed from Camera Setup, so new events won’t use it.",
-          usedBy ? `The ${plural(usedBy, "event")} that already use it keep their own copy.` : "No event uses it yet."], ok: "Delete Camera", danger: true });
+        const ok = await confirmDialog({ title: `Delete ${c.name}?`, body: [`It is removed from ${banquetName}, so new events there won’t use it.`,
+          usedBy ? `The ${plural(usedBy, "event")} that already use it keep their own copy, including any event that is live now.` : "No event uses it yet."], ok: "Delete Camera", danger: true });
         if (!ok) return;
-        try { await api(`/api/camera-setup/${enc(c.id)}`, { method: "DELETE" }); toast(`${c.name} deleted from Camera Setup`); } catch (x) { toast(x.message); }
+        try { await api(`${base}/${enc(c.id)}`, { method: "DELETE" }); toast(`${c.name} deleted from ${banquetName}`); } catch (x) { toast(x.message); }
         reload();
       } }, "Delete"),
       h("span", { class: "order-btns" },
@@ -1081,6 +1334,7 @@ function eventHeader(ev, r) {
         h("div", { class: "event-kicker" }, phaseChip(ev), h("span", { class: "ev-type" }, ev.event_type_label || "Event"),
           note ? h("span", { class: ev.phase === "error" || ev.phase === "missed" ? "bad-text" : "muted" }, note) : null),
         h("p", { class: "event-meta" },
+          h("span", null, icon("hall"), ev.banquet_name || "No banquet"),
           h("span", null, icon("clock"), ev.starts_at ? `${whenText(ev)} (${tzShort()})` : whenText(ev)),
           ev.host ? h("span", null, icon("users"), ev.host) : null)),
       h("div", { class: "actions" }, act)),
@@ -1300,6 +1554,14 @@ const LIVE_KEY = "headcounter-boxes";
 function renderLive(body, ev) {
   const banner = notRunningBanner(ev, "Live video is available only while an event runs."); if (banner) body.append(banner);
   if (ev.status === "running" && !S.procOnline) body.append(h("div", { class: "banner" }, h("p", null, "The camera processor is not running, so there is no video. On the Headcounter computer run "), h("code", { class: "mono" }, ".\\hc start")));
+  const warnBox = h("div");
+  body.append(warnBox);
+  const drawWarn = () => {
+    const w = isRunning(ev.slug) ? S.summary.resource_warning || ev.resource_warning : null;
+    warnBox.innerHTML = "";
+    if (w) warnBox.append(h("div", { class: "banner bad", role: "status" }, icon("warn"), h("p", null, w)));
+  };
+  drawWarn(); onLive((m) => { if (m.summary || m.type === "state") drawWarn(); });
   const cams = S.eventCams;
   let boxes = true; try { boxes = localStorage.getItem(LIVE_KEY) !== "off"; } catch (e) { /* default on */ }
   let view = "grid", single = cams[0] && cams[0].id;
@@ -1314,7 +1576,7 @@ function renderLive(body, ev) {
     h("p", { class: "legend" }, "Boxes show people found in the picture. A guest code appears once the person is confirmed; uncertain matches are marked and never counted. Recognition uses body appearance only."),
     h("div", { class: "live-tools" }, seg, pickCam, boxToggle)));
   if (!cams.length) {
-    body.append(h("div", { class: "card empty" }, h("h2", null, "No cameras in this event"), h("p", null, "Add cameras from Camera Setup in Event settings."), h("a", { class: "btn primary", href: `#/e/${enc(ev.slug)}/settings` }, "Event settings")));
+    body.append(h("div", { class: "card empty" }, h("h2", null, "No cameras in this event"), h("p", null, ev.banquet_name ? `Add cameras to ${ev.banquet_name} in Banquet Setup, then add them to this event in Event settings.` : "Add cameras in Event settings."), h("a", { class: "btn primary", href: `#/e/${enc(ev.slug)}/settings` }, "Event settings")));
     return;
   }
   body.append(grid);
@@ -1826,7 +2088,7 @@ function dangerZone(ev) {
   const b = h("button", { type: "button", class: "btn danger" }, icon("trash"), "Delete Event…");
   b.onclick = () => deleteEvent(ev);
   return h("div", { class: "block" }, h("div", { class: "danger-zone" },
-    h("p", null, "Permanently delete this event with its guests, photos, activity and cover photo. Camera Setup and other events are kept."), b));
+    h("p", null, "Permanently delete this event with its guests, photos, activity and cover photo. Banquet Setup and other events are kept."), b));
 }
 function renderEventSettings(body, ev) {
   const f = detailsForm(ev);
@@ -1845,6 +2107,7 @@ function renderEventSettings(body, ev) {
     catch (x) { perr.textContent = x.message; }
   };
   const camBox = h("div", { class: "block" });
+  const bqName = ev.banquet_name || "its saved camera";
   const drawCams = async () => {
     try { const d = await api(`/api/cameras?event=${enc(ev.slug)}`); S.eventCams = d.cameras; } catch (e) { camBox.innerHTML = ""; camBox.append(h("div", { class: "error-box" }, e.message)); return; }
     camBox.innerHTML = "";
@@ -1854,26 +2117,26 @@ function renderEventSettings(body, ev) {
       h("td", { style: "text-align:right;white-space:nowrap" },
         h("button", { type: "button", class: "btn small", onclick: () => openCameraDialog({ mode: "event", slug: ev.slug, cam: c, onSaved: drawCams, running: ev.status === "running" }) }, "Edit"), " ",
         h("button", { type: "button", class: "btn small quiet", onclick: async () => {
-          const ok = await confirmDialog({ title: `Reset ${c.name} to Camera Setup?`, body: "This event’s own changes to the camera (name, zone, line) are replaced with the current Camera Setup values.", ok: "Reset camera" });
+          const ok = await confirmDialog({ title: `Reset ${c.name} to ${bqName}?`, body: `This event’s own changes to the camera (name, zone, line) are replaced with the current values from ${bqName} in Banquet Setup.`, ok: "Reset camera" });
           if (!ok) return;
-          try { await post(`/api/event-registry/${enc(ev.slug)}/cameras/${enc(c.id)}/reset`); toast(`${c.name} matches Camera Setup again`); drawCams(); } catch (x) { toast(x.message); }
+          try { await post(`/api/event-registry/${enc(ev.slug)}/cameras/${enc(c.id)}/reset`); toast(`${c.name} matches ${bqName} again`); drawCams(); } catch (x) { toast(x.message); }
         } }, "Reset"))));
     camBox.append(h("div", { class: "card table-wrap" }, h("table", { class: "data" },
       h("thead", null, h("tr", null, h("th", null, "Camera"), h("th", null, "Zone"), h("th", null, "Role"), h("th", null, "Processing"), h("th", null, ""))),
       h("tbody", null, rows.length ? rows : h("tr", { class: "empty-row" }, h("td", { colspan: 5 }, "No cameras in this event yet."))))),
       h("div", { class: "actions" },
         h("button", { type: "button", class: "btn", onclick: async () => {
-          try { const r = await post(`/api/event-registry/${enc(ev.slug)}/cameras/from-setup`, {}); toast(r.added && r.added.length ? `Added ${plural(r.added.length, "camera")} from Camera Setup` : "All enabled cameras from Camera Setup are already in this event"); drawCams(); }
+          try { const r = await post(`/api/event-registry/${enc(ev.slug)}/cameras/from-setup`, {}); toast(r.added && r.added.length ? `Added ${plural(r.added.length, "camera")} from ${bqName}` : `All enabled cameras of ${bqName} are already in this event`); drawCams(); }
           catch (x) { toast(x.message); }
-        } }, "Add missing cameras from Camera Setup"),
+        } }, `Add missing cameras from ${bqName}`),
         h("button", { type: "button", class: "btn", onclick: () => openCameraDialog({ mode: "event", slug: ev.slug, cam: null, onSaved: drawCams, running: ev.status === "running" }) }, "Add a camera for this event only"),
-        h("a", { class: "btn quiet", href: "#/cameras" }, "Open Camera Setup")));
+        h("a", { class: "btn quiet", href: ev.banquet_id ? `#/banquets/${enc(ev.banquet_id)}` : "#/banquets" }, ev.banquet_id ? `Open ${bqName} in Banquet Setup` : "Open Banquet Setup")));
   };
   drawCams();
   body.append(h("div", { class: "settings-grid" },
     h("div", { class: "label-col" }, h("h2", null, "Event details"), h("p", null, "Name, type and when the event runs.")), f,
     h("div", { class: "label-col" }, h("h2", null, "Event photo"), h("p", null, "The cover on the Events page. Optional.")), coverBox(ev),
-    h("div", { class: "label-col" }, h("h2", null, "Cameras for this event"), h("p", null, "This event’s own copy of the cameras. Changing a camera or a zone name here affects only this event.")), camBox,
+    h("div", { class: "label-col" }, h("h2", null, "Cameras for this event"), h("p", null, ev.banquet_name ? `Copied from ${ev.banquet_name} when the event was created. Changing a camera or a zone name here affects only this event.` : "This event’s own copy of the cameras. Changing a camera or a zone name here affects only this event.")), camBox,
     h("div", { class: "label-col" }, h("h2", null, "Privacy")), pf,
     h("div", { class: "label-col" }, h("h2", null, "Export"), h("p", null, "Everything stays on this computer until you download it.")),
     h("div", { class: "block" },
@@ -1890,9 +2153,12 @@ const editor = { ctx: null, camId: null, zones: {}, line: null, in_side: "right"
 const DEFAULT_LINE = [[0.1, 0.6], [0.9, 0.6]];
 const countsRole = (role) => role === "entry" || role === "exit";
 const round4 = (v) => Math.round(Math.min(1, Math.max(0, v)) * 10000) / 10000;
-/* ctx: {mode: "setup"|"event", slug?, cam, onSaved, running?} */
+/* ctx: {mode: "banquet"|"event", banquet?, banquetName?, slug?, cam, onSaved, running?} */
 function camApi(ctx) {
-  if (ctx.mode === "setup") return { list: "/api/camera-setup", one: (id) => `/api/camera-setup/${enc(id)}`, test: "/api/camera-setup/test", snap: (id) => `/api/camera-setup/${enc(id)}/snapshot` };
+  if (ctx.mode === "banquet") {
+    const base = `/api/banquets/${enc(ctx.banquet)}/cameras`;
+    return { list: base, one: (id) => `${base}/${enc(id)}`, test: `${base}/test`, snap: (id) => `${base}/${enc(id)}/snapshot` };
+  }
   const qs = `?event=${enc(ctx.slug)}`;
   return { list: `/api/cameras${qs}`, one: (id) => `/api/cameras/${enc(id)}${qs}`, test: `/api/cameras/test${qs}`, snap: (id) => `/api/cameras/${enc(id)}/snapshot${qs}` };
 }
@@ -1902,8 +2168,8 @@ function openCameraDialog(ctx) {
   editor.line = c && c.line ? c.line.map((p) => [...p]) : null; editor.in_side = (c && c.in_side) || "right";
   editor.mode = null; editor.points = []; editor.drag = null;
   $("cam-dialog-title").textContent = c ? `Edit ${c.name}` : "Add camera";
-  $("cam-dialog-sub").textContent = ctx.mode === "setup"
-    ? (c ? "Changes apply to events created from now on. Existing and running events keep their own copy." : "Added once here; every new event picks it up automatically.")
+  $("cam-dialog-sub").textContent = ctx.mode === "banquet"
+    ? (c ? `Changes apply to ${ctx.banquetName} events created from now on. Existing and running events keep their own copy.` : `Added once to ${ctx.banquetName}; every new event in this banquet picks it up automatically.`)
     : `Changes apply only to this event.${ctx.running ? " It is running, so the camera reconnects with the new settings." : ""}`;
   form.reset();
   form.name.value = c ? c.name : ""; form.location.value = c ? c.location || "" : "";
@@ -1912,14 +2178,14 @@ function openCameraDialog(ctx) {
   form.detection_fps.value = c && c.detection_fps ? c.detection_fps : "";
   form.enabled.checked = c ? c.enabled : true; form.detection.checked = c ? c.detection : true;
   $("delete-camera").hidden = !c;
-  $("delete-camera").textContent = ctx.mode === "setup" ? "Remove from Camera Setup" : "Remove from this event";
+  $("delete-camera").textContent = ctx.mode === "banquet" ? `Remove from ${ctx.banquetName}` : "Remove from this event";
   $("test-result").textContent = ""; $("test-result").className = "test-result"; $("form-error").textContent = "";
   $("save-camera").disabled = false;
   $("zone-img").removeAttribute("src"); $("zone-empty").hidden = false;
   $("zone-empty").textContent = "Test the connection to see the camera picture here.";
   setDrawMode(null); roleChanged();
   dlg.showModal(); form.name.focus();
-  if (c) { $("zone-empty").textContent = "Loading a picture from the camera…"; $("zone-img").src = `${camApi(ctx).snap(c.id)}${ctx.mode === "setup" ? "?" : "&"}t=${Date.now()}`; }
+  if (c) { $("zone-empty").textContent = "Loading a picture from the camera…"; $("zone-img").src = `${camApi(ctx).snap(c.id)}${ctx.mode === "banquet" ? "?" : "&"}t=${Date.now()}`; }
   setTimeout(drawZones, 60);
 }
 $("zone-img").onload = () => { $("zone-empty").hidden = true; drawZones(); };
@@ -2052,8 +2318,8 @@ $("delete-camera").onclick = async () => {
   const ctx = editor.ctx, c = ctx.cam;
   dlg.close();
   const ok = await confirmDialog({
-    title: ctx.mode === "setup" ? `Remove ${c.name} from Camera Setup?` : `Remove ${c.name} from this event?`,
-    body: ctx.mode === "setup" ? "New events won’t include it. Events that already use it keep their own copy, so nothing that is running changes." : "This event stops using the camera. Guests, photos and counts already recorded are kept.",
+    title: ctx.mode === "banquet" ? `Remove ${c.name} from ${ctx.banquetName}?` : `Remove ${c.name} from this event?`,
+    body: ctx.mode === "banquet" ? "New events in this banquet won’t include it. Events that already use it keep their own copy, so nothing that is running changes." : "This event stops using the camera. Guests, photos and counts already recorded are kept.",
     ok: "Remove camera", danger: true,
   });
   if (!ok) { dlg.showModal(); return; }
@@ -2064,7 +2330,6 @@ $("delete-camera").onclick = async () => {
 /* ------------------------------------------------------------------- start */
 document.getElementById("js-warning")?.remove();
 (async () => {
-  connectCameras();
   tickClock(); setInterval(tickClock, 20000);
   await loadEvents();
   route();

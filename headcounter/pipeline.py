@@ -268,6 +268,8 @@ class Processor:
         self._pending_reviews = store.pending_reviews() if hasattr(store, "pending_reviews") else 0
         self._unresolved = store.unresolved_crossings() if hasattr(store, "unresolved_crossings") else 0
         self._queued: list = []  # recent review items: (id, camera, candidate, vector, time)
+        # Set by the event session: banquet and load warnings, shown with the counts.
+        self.status_extra: dict = {}
         self._crossing_keys: set[str] = set()
         for c in cameras:
             self.add_camera(c)
@@ -759,12 +761,13 @@ class Processor:
             snap["inside"], snap["total_in"], snap["total_out"], snap["unique_guests"],
             {"cameras": snap["cameras"], "event_name": snap["event_name"],
              "total_detections": snap["total_detections"], "pending_review": snap["pending_review"],
-             "unresolved_crossings": snap["unresolved_crossings"]},
+             "unresolved_crossings": snap["unresolved_crossings"], **self.status_extra},
         )
         if self.publisher:
             self.publisher.publish(snap)
         self.hub.set_summary({k: snap[k] for k in ("event", "event_name", "inside", "total_in", "total_out", "unique_guests",
-                                                   "total_detections", "pending_review", "updated_at")})
+                                                   "total_detections", "pending_review", "updated_at")}
+                             | self.status_extra)
         for cid, st in self.cams.items():
             if st.counter:
                 st.counter.prune(now)
@@ -848,11 +851,12 @@ class CameraHealthService:
             return "CONNECTING"
         return "OFFLINE"
 
-    def check(self, cameras: dict[str, CameraConfig], streams: dict) -> None:
+    def check(self, cameras: dict[str, CameraConfig], streams: dict, blocked: dict | None = None) -> None:
         now = time.time()
+        blocked = blocked or {}
         for cid, cam in cameras.items():
             stream = streams.get(cid)
-            status = self.status_of(cam, stream)
+            status = "IN USE" if cid in blocked and cam.enabled else self.status_of(cam, stream)
             prev = self._status.get(cid)
             if status != prev:
                 if status == "ONLINE":
@@ -866,6 +870,8 @@ class CameraHealthService:
                         self.proc.events.emit("camera_disconnected", cid, detail=reason)
                 elif status == "CONNECTING" and prev is None:
                     self.proc.events.emit("camera_connecting", cid)
+                elif status == "IN USE":
+                    self.proc.events.emit("camera_disconnected", cid, detail=f"in use by event {blocked[cid]}")
                 self._status[cid] = status
             info = {
                 "id": cid,
@@ -878,7 +884,8 @@ class CameraHealthService:
                 "last_frame_at": (stream.last_frame_at or None) if stream else None,
                 "frame_size": list(stream.frame_size) if stream and stream.frame_size else None,
                 "reconnects": stream.reconnects if stream else 0,
-                "error": (stream.last_error if stream and status != "ONLINE" else ""),
+                "error": (f"This camera is in use by another live event ({blocked[cid]})" if status == "IN USE"
+                          else stream.last_error if stream and status != "ONLINE" else ""),
                 "updated_at": now,
             }
             if cid in self.proc.cams:
@@ -888,13 +895,68 @@ class CameraHealthService:
             self._status.pop(cid, None)
 
 
-class CameraWorkers:
-    """Starts, restarts and stops one CameraStreamWorker per enabled camera."""
+class StreamClaims:
+    """Which event session holds each physical camera stream (by source_key),
+    shared by all sessions of the processor: one RTSP connection per camera,
+    never two, even if two events were started with the same camera."""
 
-    def __init__(self, stream_factory):
+    def __init__(self):
+        self._owner: dict[str, tuple[str, str]] = {}
+
+    def claim(self, key: str, owner: tuple[str, str]) -> tuple[str, str] | None:
+        """Take the stream for owner (event, camera); returns the other owner
+        when someone else already has it."""
+        held = self._owner.get(key)
+        if held is not None and held != owner:
+            return held
+        self._owner[key] = owner
+        return None
+
+    def release(self, key: str, owner: tuple[str, str]) -> None:
+        if self._owner.get(key) == owner:
+            self._owner.pop(key, None)
+
+    def held(self) -> dict[str, tuple[str, str]]:
+        return dict(self._owner)
+
+
+class CameraWorkers:
+    """Starts, restarts and stops one CameraStreamWorker per enabled camera
+    of one event session."""
+
+    def __init__(self, stream_factory, owner: str = "", claims: StreamClaims | None = None):
         self.factory = stream_factory
+        self.owner = owner
+        self.claims = claims
         self.streams: dict = {}
         self.configs: dict[str, CameraConfig] = {}
+        self.blocked: dict[str, str] = {}   # camera -> event that holds its stream
+        self._keys: dict[str, str] = {}
+
+    def _open(self, cam: CameraConfig) -> None:
+        if self.claims is not None:
+            from .camera_manager import source_key
+
+            key = source_key(cam.source)
+            other = self.claims.claim(key, (self.owner, cam.id))
+            if other is not None:
+                if self.blocked.get(cam.id) != other[0]:
+                    log.error("event %s: camera %s not opened, its stream is already used by event %s",
+                              self.owner, cam.id, other[0])
+                self.blocked[cam.id] = other[0]
+                return
+            self._keys[cam.id] = key
+        self.blocked.pop(cam.id, None)
+        self.streams[cam.id] = self.factory(cam).start()
+
+    def retry_blocked(self) -> None:
+        """A camera that was in use by another event connects once it's free."""
+        for cid in list(self.blocked):
+            cam = self.configs.get(cid)
+            if cam is None or not cam.enabled:
+                self.blocked.pop(cid, None)
+            elif cid not in self.streams:
+                self._open(cam)
 
     def apply(self, cameras: list[CameraConfig]) -> tuple[list, list, list]:
         new = {c.id: c for c in cameras}
@@ -915,7 +977,7 @@ class CameraWorkers:
                     self._stop(cid)
             self.configs[cid] = cam
             if cam.enabled and cid not in self.streams:
-                self.streams[cid] = self.factory(cam).start()
+                self._open(cam)
             elif not cam.enabled:
                 self._stop(cid)
             elif cid in self.streams:
@@ -924,6 +986,10 @@ class CameraWorkers:
 
     def _stop(self, cid: str) -> None:
         s = self.streams.pop(cid, None)
+        self.blocked.pop(cid, None)
+        key = self._keys.pop(cid, None)
+        if key is not None and self.claims is not None:
+            self.claims.release(key, (self.owner, cid))
         if s is not None:
             s.stop()
 
@@ -942,13 +1008,61 @@ def encode_jpeg(image: np.ndarray, max_width: int, quality: int = 75) -> bytes:
     return buf.tobytes() if ok else b""
 
 
-class _EventSession:
-    """The cameras and processor of the event being tracked right now."""
+class LoadMonitor:
+    """Measures how many frames per second each camera of one event really
+    gets analysed, against what it should get. When the computer can't keep
+    up (too many live events or cameras for the GPU/CPU), it says so, with
+    numbers, instead of pretending everything is fine."""
 
-    def __init__(self, settings: Settings, manager, store, tracker, outfit, hub: LiveHub, publisher, exporter, storage=None):
+    WINDOW = 10.0       # seconds per measurement
+    SLOW = 0.6          # warn below 60 % of the target rate ...
+    WINDOWS = 2         # ... for this many windows in a row
+
+    def __init__(self):
+        self._count: dict[str, int] = {}
+        self._start = time.time()
+        self._slow_windows = 0
+        self.warning: str = ""
+        self.rates: dict[str, float] = {}
+
+    def analysed(self, cid: str) -> None:
+        self._count[cid] = self._count.get(cid, 0) + 1
+
+    def check(self, now: float, targets: dict[str, float], sessions: int, cameras: int) -> bool:
+        """Close a window when it is due; True when the warning changed."""
+        elapsed = now - self._start
+        if elapsed < self.WINDOW:
+            return False
+        self.rates = {cid: self._count.get(cid, 0) / elapsed for cid in targets}
+        self._count, self._start = {}, now
+        slow = {cid: (rate, targets[cid]) for cid, rate in self.rates.items() if targets[cid] > 0 and rate < self.SLOW * targets[cid]}
+        self._slow_windows = self._slow_windows + 1 if slow else 0
+        old = self.warning
+        if self._slow_windows >= self.WINDOWS:
+            worst = min(slow.items(), key=lambda kv: kv[1][0] / kv[1][1])
+            self.warning = (f"This computer can’t keep up: cameras are analysed at {worst[1][0]:.1f} frames/s instead of "
+                            f"{worst[1][1]:.1f} ({len(slow)} of {len(targets)} cameras slow; {sessions} live events, "
+                            f"{cameras} cameras in total). Entries and exits can be missed. End an event, disable a "
+                            "camera, or lower DETECTION_FPS.")
+        elif not slow:
+            self.warning = ""
+        return self.warning != old
+
+
+class _EventSession:
+    """The cameras and processor of one running event. Several sessions run
+    side by side (one per running event); each has its own Processor
+    (identity, counting, People folder), camera workers and LiveHub, so
+    nothing is shared between events except the loaded AI models."""
+
+    def __init__(self, settings: Settings, manager, store, tracker, outfit, hub: LiveHub, publisher, exporter,
+                 storage=None, claims: StreamClaims | None = None, banquet: dict | None = None, stream_factory=None):
         from .ingest import CameraStream
 
         self.settings, self.manager = settings, manager
+        self.slug = settings.event_slug
+        self.hub = hub
+        self.banquet = banquet or {}
         self.version = self._version()
         try:
             cameras = manager.load()
@@ -958,14 +1072,22 @@ class _EventSession:
         # Replay mode: every camera is a video file, so stop when they all end.
         self.replay = bool(cameras) and all(c.is_file for c in cameras)
         self.proc = Processor(settings, cameras, store, tracker, outfit, publisher, exporter, hub=hub, storage=storage)
+        self.proc.status_extra = {"banquet_id": self.banquet.get("slug"), "banquet_name": self.banquet.get("name")}
         self.health = CameraHealthService(self.proc)
-        self.workers = CameraWorkers(CameraStream)
+        self.workers = CameraWorkers(stream_factory or CameraStream, owner=self.slug, claims=claims)
         self.workers.apply(cameras)
+        self.load = LoadMonitor()
         self.last_analysed: dict[str, float] = {}
         self.last_video: dict[str, float] = {}
         if not cameras:
-            log.info("event %s has no cameras yet: add them on the website (Cameras > Add camera)", settings.event_slug)
-        log.info("processing %d cameras for event %s", len(cameras), settings.event_slug)
+            log.info("event %s has no cameras yet: add them on the website (Cameras > Add camera)", self.slug)
+        log.info("processing %d cameras for event %s%s", len(cameras), self.slug,
+                 f" (banquet {self.banquet.get('name')})" if self.banquet.get("name") else "")
+
+    def tracker_key(self, cid: str) -> str:
+        """Tracker state is kept per event and camera, so two events never
+        share track numbers even if their cameras have the same id."""
+        return f"{self.slug}/{cid}"
 
     def _version(self):
         return self.manager.version() if hasattr(self.manager, "version") else self.manager.mtime()
@@ -974,6 +1096,7 @@ class _EventSession:
         """Pick up cameras added, edited or removed on the website."""
         v = self._version()
         if v == self.version:
+            self.workers.retry_blocked()
             return
         self.version = v
         try:
@@ -989,34 +1112,92 @@ class _EventSession:
         for cid in removed:
             self.proc.remove_camera(cid)
         if added or changed or removed:
-            log.info("cameras updated: +%d ~%d -%d", len(added), len(changed), len(removed))
+            log.info("event %s cameras updated: +%d ~%d -%d", self.slug, len(added), len(changed), len(removed))
 
-    def close(self) -> None:
+    def due_frames(self, now: float, settings: Settings) -> tuple[list, bool]:
+        """Frames of this event's cameras due for analysis (per-camera
+        detection FPS). Cameras without detection only feed the live video."""
+        batch, got_frame = [], False
+        for cid, stream in list(self.workers.streams.items()):
+            cam = self.workers.configs[cid]
+            offline_replay = cam.is_file and not cam.realtime
+            fps = cam.detection_fps or settings.detection_fps
+            if not offline_replay and now - self.last_analysed.get(cid, 0) < 1.0 / fps:
+                continue
+            f = stream.latest()
+            if f is None:
+                continue
+            got_frame = True
+            self.last_analysed[cid] = now
+            if cam.detection:
+                batch.append(f)
+            else:
+                self.proc.preview(cid, f.image, f.timestamp)
+                _maybe_video(self.hub, cid, f.image, now, self.last_video, settings)
+        return batch, got_frame
+
+    def handle(self, f, dets, settings: Settings) -> None:
+        if f.camera_id not in self.proc.cams:
+            return
+        self.load.analysed(f.camera_id)
+        self.proc.process(f.camera_id, f.image, dets, f.timestamp)
+        # Video frames are the analysed frames, so boxes line up exactly.
+        if self.hub.wants_video(f.camera_id):
+            self.hub.publish_jpeg(f.camera_id, encode_jpeg(f.image, settings.stream_max_width))
+
+    def check_load(self, now: float, settings: Settings, sessions: int, cameras: int) -> None:
+        targets = {}
+        for cid, stream in self.workers.streams.items():
+            cam = self.workers.configs[cid]
+            if not cam.detection or cam.is_file or getattr(stream, "state", "") != "online":
+                continue
+            fps = cam.detection_fps or settings.detection_fps
+            input_fps = getattr(stream, "input_fps", 0.0) or 0.0
+            targets[cid] = min(fps, input_fps) if input_fps > 0 else fps
+        if self.load.check(now, targets, sessions, cameras):
+            if self.load.warning:
+                log.warning("event %s: %s", self.slug, self.load.warning)
+            else:
+                log.info("event %s: processing keeps up again", self.slug)
+        self.proc.status_extra["resource_warning"] = self.load.warning or None
+
+    def close(self, tracker=None) -> None:
         self.proc.maybe_checkpoint(time.time(), self.workers.streams, force=True)
         self.proc.photo_capture.stop()
         self.workers.stop_all()
         for cid in list(self.proc.cams):
             self.proc.remove_camera(cid)
+            if tracker is not None and hasattr(tracker, "forget"):
+                tracker.forget(self.tracker_key(cid))
         snap = self.proc.snapshot()
-        log.info("event %s final: unique guests=%d inside=%d in=%d out=%d", self.settings.event_slug,
+        log.info("event %s final: unique guests=%d inside=%d in=%d out=%d", self.slug,
                  snap["unique_guests"], snap["inside"], snap["total_in"], snap["total_out"])
 
 
 def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = None,
-        cameras_file: str | None = None) -> Processor | None:
+        cameras_file: str | None = None, sessions_out: dict | None = None,
+        tracker=None, outfit=None, stream_factory=None, stop=None) -> Processor | None:
     """Camera processor main loop.
 
-    Normally it follows the event that is running on the website (cameras
-    stored in the database) and switches when another event is started. With
-    --cameras FILE or --dry-run it processes the cameras in that YAML file as
-    event EVENT_SLUG (used for replaying recorded videos).
+    Normally it follows every event that is running on the website (cameras
+    stored in the database): one independent session per running event,
+    opened when the event starts and closed when it ends, without touching
+    the other sessions. With --cameras FILE or --dry-run it processes the
+    cameras in that YAML file as event EVENT_SLUG (used for replaying
+    recorded videos).
+
+    All sessions share one loop and the loaded models: frames due from every
+    live camera are analysed in one sequential batch, so GPU memory and load
+    stay bounded however many events run. `sessions_out`, `tracker`,
+    `outfit`, `stream_factory` and `stop` (a threading.Event) let tests drive
+    it with fakes.
     """
     import dataclasses
 
     from .camera_manager import CameraManager, DbCameraManager
     from .fotoowl import FotoOwlExporter
     from .live import LivePublisher
-    from .models import OutfitEmbedder, make_tracker
+    from .live_server import HubRegistry
 
     file_mode = dry_run or cameras_file is not None
     db = None
@@ -1036,12 +1217,24 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
 
             import_yaml_cameras(db, settings.cameras_file, settings.event_slug, settings.event_name)
 
-    tracker = make_tracker(settings.yolo_model, settings.device, settings.yolo_confidence)
-    outfit = OutfitEmbedder(settings.device, settings.osnet_weights, settings.models_dir)
-    hub = LiveHub()
-    from .live_server import start_live_server
+    if tracker is None or outfit is None:
+        from .models import OutfitEmbedder, make_tracker
 
-    start_live_server(hub, settings)
+        tracker = tracker or make_tracker(settings.yolo_model, settings.device, settings.yolo_confidence)
+        outfit = outfit or OutfitEmbedder(settings.device, settings.osnet_weights, settings.models_dir)
+    hubs = HubRegistry()
+    if sessions_out is None:
+        from .live_server import start_live_server
+
+        start_live_server(hubs, settings)
+    claims = StreamClaims()
+
+    def banquet_of(slug: str) -> dict:
+        if db is None:
+            return {}
+        row = db.execute("""SELECT b.slug, b.name FROM events e JOIN banquets b ON b.id = e.banquet_id
+                            WHERE e.slug = %s""", (slug,), fetch="one")
+        return {"slug": row[0], "name": row[1]} if row else {}
 
     def open_session(slug: str, name: str) -> _EventSession:
         s = dataclasses.replace(settings, event_slug=slug, event_name=name)
@@ -1054,10 +1247,34 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
             s = dataclasses.replace(s, event_name=store.event_name)
         store.embedding_model = outfit.kind
         manager = CameraManager(cameras_file or settings.cameras_file) if file_mode else DbCameraManager(db, slug)
-        publisher = None if dry_run else LivePublisher(settings.redis_url, slug)
+        publisher = None if dry_run or sessions_out is not None else LivePublisher(settings.redis_url, slug)
         exporter = FotoOwlExporter(settings.fotoowl_export_dir, slug, settings.fotoowl_webhook_url,
                                    settings.fotoowl_webhook_secret, settings.fotoowl_api_key)
-        return _EventSession(s, manager, store, tracker, outfit, hub, publisher, exporter)
+        hub = hubs.add(slug)
+        try:
+            return _EventSession(s, manager, store, tracker, outfit, hub, publisher, exporter, claims=claims,
+                                 banquet=banquet_of(slug), stream_factory=stream_factory)
+        except Exception:
+            hubs.remove(slug)
+            raise
+
+    def close_session(slug: str) -> None:
+        sess = sessions.pop(slug, None)
+        if sess is None:
+            return
+        try:
+            sess.close(tracker)
+        except Exception as exc:  # noqa: BLE001 - one event's failure must not stop the others
+            log.error("event %s did not close cleanly: %s", slug, exc)
+        finally:
+            hubs.remove(slug)
+        publish_sessions()
+
+    def publish_sessions() -> None:
+        hubs.root.set_summary({"events": {
+            slug: {"banquet": sess.banquet or None, "cameras": len(sess.workers.configs),
+                   "resource_warning": sess.load.warning or None}
+            for slug, sess in sessions.items()}})
 
     stopping = False
 
@@ -1065,90 +1282,102 @@ def run(settings: Settings, dry_run: bool = False, max_seconds: float | None = N
         nonlocal stopping
         stopping = True
 
-    signal.signal(signal.SIGTERM, _stop)
-    signal.signal(signal.SIGINT, _stop)
+    if sessions_out is None:
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
 
-    session: _EventSession | None = None
+    # One session per running event, keyed by its Event ID: an event can never
+    # get two sessions (and so never two sets of camera workers).
+    sessions: dict[str, _EventSession] = sessions_out if sessions_out is not None else {}
     if file_mode:
-        session = open_session(settings.event_slug, settings.event_name)
+        sessions[settings.event_slug] = open_session(settings.event_slug, settings.event_name)
     started = time.time()
     last_health = last_config_check = 0.0
     last_proc = None
     try:
-        while not stopping:
+        while not stopping and not (stop is not None and stop.is_set()):
             now = time.time()
             if now - last_config_check >= 2.0:
                 last_config_check = now
                 if not file_mode:
-                    from .event_registry import running_event
+                    from .event_registry import running_events
 
                     try:
-                        slug = running_event(db)
-                    except Exception as exc:  # noqa: BLE001
-                        log.warning("could not check the running event: %s", exc)
-                        slug = session.settings.event_slug if session else None
-                    if session and session.settings.event_slug != slug:
-                        log.info("event %s stopped on the website", session.settings.event_slug)
-                        session.close()
-                        session = None
-                        hub.set_summary({"event": None})
-                    if session is None and slug:
+                        wanted = running_events(db)
+                    except Exception as exc:  # noqa: BLE001 - keep what is running if the database blips
+                        log.warning("could not check the running events: %s", exc)
+                        wanted = list(sessions)
+                    for slug in [s for s in sessions if s not in wanted]:
+                        log.info("event %s ended on the website", slug)
+                        close_session(slug)
+                    for slug in wanted:
+                        if slug in sessions:
+                            continue
                         log.info("event %s started on the website", slug)
-                        session = open_session(slug, slug)
-                        last_proc = session.proc
-                if session:
-                    session.reload_cameras()
-            if session is None:
+                        try:
+                            sessions[slug] = open_session(slug, slug)
+                        except Exception as exc:  # noqa: BLE001 - other events keep running
+                            log.error("event %s could not be started: %s", slug, exc)
+                            continue
+                        publish_sessions()
+                for sess in list(sessions.values()):
+                    try:
+                        sess.reload_cameras()
+                    except Exception as exc:  # noqa: BLE001
+                        log.error("event %s: cameras not reloaded: %s", sess.slug, exc)
+            if not sessions:
                 time.sleep(0.2)  # no event running: cameras are disconnected
                 if max_seconds and now - started > max_seconds:
                     break
                 continue
-            last_proc = session.proc
-            proc, workers = session.proc, session.workers
 
-            # Collect frames that are due for analysis (per-camera detection FPS).
-            batch = []
-            got_frame = False
-            for cid, stream in list(workers.streams.items()):
-                cam = workers.configs[cid]
-                offline_replay = cam.is_file and not cam.realtime
-                fps = cam.detection_fps or settings.detection_fps
-                if not offline_replay and now - session.last_analysed.get(cid, 0) < 1.0 / fps:
-                    continue
-                f = stream.latest()
-                if f is None:
-                    continue
-                got_frame = True
-                session.last_analysed[cid] = now
-                if cam.detection:
+            # Collect the frames due for analysis from every live event, then
+            # analyse them in one batch. Each frame goes back to its own event.
+            batch, owners, got_frame = [], [], False
+            for sess in list(sessions.values()):
+                last_proc = sess.proc
+                frames, got = sess.due_frames(now, settings)
+                got_frame = got_frame or got
+                for f in frames:
                     batch.append(f)
-                else:
-                    proc.preview(cid, f.image, f.timestamp)
-                    _maybe_video(hub, cid, f.image, now, session.last_video, settings)
+                    owners.append(sess)
             if batch:
-                results = tracker.detect_batch([f.camera_id for f in batch], [f.image for f in batch])
-                for f, dets in zip(batch, results):
-                    if f.camera_id not in proc.cams:
-                        continue
-                    proc.process(f.camera_id, f.image, dets, f.timestamp)
-                    # Video frames are the analysed frames, so boxes line up exactly.
-                    if hub.wants_video(f.camera_id):
-                        hub.publish_jpeg(f.camera_id, encode_jpeg(f.image, settings.stream_max_width))
+                results = tracker.detect_batch([o.tracker_key(f.camera_id) for o, f in zip(owners, batch)],
+                                               [f.image for f in batch])
+                for sess, f, dets in zip(owners, batch, results):
+                    try:
+                        sess.handle(f, dets, settings)
+                    except Exception as exc:  # noqa: BLE001 - one event's error must not stop the others
+                        log.exception("event %s camera %s: frame not processed: %s", sess.slug, f.camera_id, exc)
             if not got_frame:
-                if session.replay and workers.streams and all(s.finished.is_set() for s in workers.streams.values()):
+                if file_mode and all(sess.replay and sess.workers.streams and
+                                     all(st.finished.is_set() for st in sess.workers.streams.values())
+                                     for sess in sessions.values()):
                     log.info("all video files finished")
                     break
                 time.sleep(0.005)
 
             if now - last_health >= 1.0:
                 last_health = now
-                session.health.check(workers.configs, workers.streams)
-            proc.maybe_checkpoint(now, workers.streams)
+                n_cams = sum(len(x.workers.streams) for x in sessions.values())
+                changed = False
+                for sess in sessions.values():
+                    sess.health.check(sess.workers.configs, sess.workers.streams, sess.workers.blocked)
+                    before = sess.load.warning
+                    sess.check_load(now, settings, len(sessions), n_cams)
+                    changed = changed or before != sess.load.warning
+                if changed:
+                    publish_sessions()
+            for sess in list(sessions.values()):
+                try:
+                    sess.proc.maybe_checkpoint(now, sess.workers.streams)
+                except Exception as exc:  # noqa: BLE001 - one event's error must not stop the others
+                    log.exception("event %s: checkpoint failed: %s", sess.slug, exc)
             if max_seconds and now - started > max_seconds:
                 break
     finally:
-        if session:
-            session.close()
+        for slug in list(sessions):
+            close_session(slug)
     return last_proc
 
 

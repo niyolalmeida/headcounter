@@ -864,3 +864,65 @@ dialog.wizard { width: min(960px, calc(100vw - 32px)); border-radius: var(--r-xl
   .btn { min-height: 44px; }
 }
 .wizard-head .optional { font-family: var(--sans); font-size: 13px; font-weight: 600; color: var(--ink-3); background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-xs); padding: 3px 8px; vertical-align: middle; margin-left: 8px; letter-spacing: 0; position: relative; top: -4px; }
+
+/* ------------------------------------------------------------ banquet setup */
+.ev-banquet { display: flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: 14px; font-weight: 540; min-width: 0; }
+.ev-banquet .i { width: 16px; height: 16px; flex: none; color: var(--ink-3); }
+.banner > .i { width: 20px; height: 20px; flex: none; }
+.banner.bad > .i { color: var(--bad); }
+.bq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: var(--s5); }
+.bq-card {
+  position: relative; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-1); min-height: 230px;
+  transition: transform .24s var(--ease), box-shadow .24s ease, border-color .24s ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .bq-card:not(.skel-card):hover { transform: translateY(-2px); box-shadow: var(--shadow-2); border-color: var(--line-strong); }
+}
+.bq-card:hover .ev-menu-btn, .bq-card:focus-within .ev-menu-btn { opacity: 1; }
+.bq-card.off { background: color-mix(in srgb, var(--sunken) 50%, var(--surface)); }
+.bq-card.off .bq-name, .bq-card.off .bq-mark { opacity: .7; }
+.bq-card.skel-card { box-shadow: none; }
+.bq-top { display: flex; align-items: center; gap: var(--s3); padding: var(--s5) var(--s5) 0; min-height: 76px; }
+.bq-top .ev-menu-btn { position: static; margin-left: auto; background: var(--sunken); box-shadow: none; color: var(--ink); }
+.bq-mark { width: 48px; height: 48px; border-radius: var(--r); display: grid; place-items: center; background: var(--sky-soft); color: var(--sky-ink); flex: none; }
+.bq-mark .i { width: 24px; height: 24px; }
+.bq-body { padding: var(--s4) var(--s5) var(--s5); display: grid; gap: 6px; flex: 1; align-content: start; }
+.bq-name { font-family: var(--display); font-feature-settings: normal; font-weight: 630; font-size: 24px; line-height: 1.18; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.bq-name a { text-decoration: none; }
+.bq-name a::after { content: ""; position: absolute; inset: 0; z-index: 1; }
+.bq-name a:focus-visible { outline: none; }
+.bq-name a:focus-visible::after { outline: 3px solid var(--sky-ink); outline-offset: -3px; border-radius: var(--r-lg); }
+.bq-top .ev-menu-btn { z-index: 2; }
+.bq-id { color: var(--ink-3); font-size: 13.5px; overflow-wrap: anywhere; }
+.bq-stats b { font-size: 20px; }
+.bq-stats div:first-child b { color: var(--ink); }
+.bq-empty { grid-column: 1 / -1; }
+.bq-loose { display: grid; gap: var(--s4); white-space: normal; margin-bottom: var(--s5); }
+.bq-loose h2 { font-size: 19px; font-weight: 630; letter-spacing: -.01em; }
+.loose-list { display: grid; list-style: none; margin: 0; padding: 0; }
+.loose-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); padding: 12px 0; border-top: 1px solid var(--sky-line); }
+.loose-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.loose-move { display: flex; gap: var(--s2); align-items: center; flex: 0 1 auto; min-width: 0; }
+.loose-move select { min-width: 0; width: 220px; max-width: 100%; }
+.bq-dialog { width: min(620px, calc(100vw - 32px)); }
+
+/* ----------------------------------------------------------- banquet combobox */
+.combo-box { position: relative; }
+.combo-box input { width: 100%; padding-right: 42px; }
+.combo-box .chev { position: absolute; right: 14px; top: 50%; width: 18px; height: 18px; transform: translateY(-50%); color: var(--ink-3); pointer-events: none; transition: transform .16s var(--ease); }
+.combo-box input[aria-expanded="true"] ~ .chev { transform: translateY(-50%) rotate(180deg); }
+.combo-list {
+  position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 30; margin: 0; padding: 6px; list-style: none;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r); box-shadow: var(--shadow-3);
+  max-height: 280px; overflow-y: auto; overscroll-behavior: contain; font-weight: 400;
+}
+.combo-list [role="option"] { display: grid; gap: 2px; padding: 10px 12px; border-radius: calc(var(--r) - 2px); cursor: pointer; }
+.combo-list [role="option"].active, .combo-list [role="option"]:hover { background: var(--sunken); }
+.combo-list [role="option"][aria-selected="true"] { background: var(--sky-soft); }
+.combo-list [role="option"][aria-selected="true"] .combo-name { color: var(--sky-ink); }
+.combo-name { font-weight: 600; color: var(--ink); }
+.combo-meta { font-size: 13px; color: var(--ink-3); }
+.combo-none { padding: 10px 12px; color: var(--ink-3); }
+.combo-empty { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); padding: var(--s4); border-radius: var(--r); background: var(--sky-soft); border: 1px solid var(--sky-line); font-weight: 500; }
+.combo-empty[hidden] { display: none; }

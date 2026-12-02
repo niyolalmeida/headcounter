@@ -59,6 +59,10 @@ class PersonTracker:
             self._models[camera_id] = YOLO(self.model_path)
         return self._models[camera_id]
 
+    def forget(self, camera_id: str) -> None:
+        """Drop one camera's model and tracker state (its event ended)."""
+        self._models.pop(camera_id, None)
+
     def detect(self, camera_id: str, image: np.ndarray) -> list[Detection]:
         res = self._model(camera_id).track(
             image,
@@ -139,6 +143,10 @@ class OnnxPersonTracker:
         if camera_id not in self._trackers:
             self._trackers[camera_id] = sv.ByteTrack(frame_rate=self.fps)
         return self._trackers[camera_id]
+
+    def forget(self, camera_id: str) -> None:
+        """Drop one camera's tracker state (its event ended)."""
+        self._trackers.pop(camera_id, None)
 
     def _detect(self, image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Returns (boxes xyxy in image pixels, confidences) for people."""

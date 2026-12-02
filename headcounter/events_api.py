@@ -1,6 +1,6 @@
-"""Events page API: create an event (name, host, type, schedule), list and
-reopen events, start and end the running event, cover photos, and
-permanent deletion."""
+"""Events page API: create an event (name, host, type, banquet, schedule),
+list and reopen events, start and end events (several can run at once, one
+per banquet), cover photos, and permanent deletion."""
 
 from __future__ import annotations
 
@@ -24,8 +24,9 @@ def build_events_router(settings: Settings, require_login, db_func) -> APIRouter
 
     @router.get("/api/event-registry")
     def list_all(_: str = Depends(require_login)):
-        return {"events": reg.list_events(db_func()), "running": reg.running_event(db_func()),
-                "timezone": settings.venue_timezone, "server_now": time.time()}
+        running = reg.running_events(db_func())
+        return {"events": reg.list_events(db_func()), "running": running[0] if running else None,
+                "running_events": running, "timezone": settings.venue_timezone, "server_now": time.time()}
 
     @router.post("/api/event-registry", status_code=201)
     def create(data: dict = Body(...), _: str = Depends(require_login)):
@@ -33,7 +34,8 @@ def build_events_router(settings: Settings, require_login, db_func) -> APIRouter
             return reg.create_event(db_func(), data.get("name"), data.get("host"), data.get("request_id"), events_root(settings),
                                     event_date=data.get("event_date"), use_saved_cameras=data.get("use_saved_cameras", True),
                                     event_type=data.get("event_type"), event_type_other=data.get("event_type_other"),
-                                    schedule=data, timezone_name=settings.venue_timezone)
+                                    schedule=data, timezone_name=settings.venue_timezone,
+                                    banquet=data.get("banquet_id"), require_banquet=True)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -51,8 +53,14 @@ def build_events_router(settings: Settings, require_login, db_func) -> APIRouter
             raise HTTPException(status_code=400, detail=str(exc))
 
     @router.post("/api/event-registry/{slug}/start")
-    def start(slug: str, _: str = Depends(require_login)):
-        return found(reg.start_event(db_func(), slug))
+    def start(slug: str, data: dict = Body(default={}), _: str = Depends(require_login)):
+        """Start the event. Other live events keep running. Refused (409) when
+        one of its cameras is used by another live event, unless the host
+        confirmed ending that event ({"end_conflicting": true})."""
+        try:
+            return found(reg.start_event(db_func(), slug, end_conflicting=bool((data or {}).get("end_conflicting"))))
+        except reg.CameraConflict as exc:
+            raise HTTPException(status_code=409, detail={"message": str(exc), "conflicts": exc.conflicts})
 
     @router.post("/api/event-registry/{slug}/stop")
     def stop(slug: str, _: str = Depends(require_login)):

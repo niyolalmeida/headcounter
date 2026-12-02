@@ -18,7 +18,7 @@ import pytest
 from headcounter import event_registry as reg
 from headcounter.event_schedule import (START_TIMEOUT, EventScheduler, EventState, clean_event_type, clean_schedule,
                                         plan, venue_tz)
-from test_acceptance import URL, database, db_only, web  # noqa: F401  (fixtures)
+from test_acceptance import TEST_BANQUET, URL, database, db_only, web  # noqa: F401  (fixtures)
 
 KOLKATA = venue_tz("Asia/Kolkata")
 
@@ -76,12 +76,16 @@ def test_start_time_passed_while_off_but_still_in_window_starts_now():
     assert plan([st()], now=150)[0][:2] == ("start", 1)
 
 
-def test_only_one_event_starts_and_never_over_a_running_one():
+def test_due_events_start_independently_of_each_other_and_of_running_ones():
+    """Several events run at once (one per banquet). Whether a due event's
+    cameras are free is checked when the start is applied (start_or_wait,
+    tested against the database below), never by stopping a running event."""
     a, b = st(1, starts=100), st(2, starts=110)
     acts = plan([a, b], now=120)
-    assert [x[:2] for x in acts] == [("start", 1), ("waiting", 2)]
+    assert [x[:2] for x in acts] == [("start", 1), ("start", 2)]
     manual = st(3, status="running", phase="live", ends=None, run_started_at=50, last_checkpoint=119)
-    assert [x[:2] for x in plan([manual, a], now=120)] == [("waiting", 1)]
+    acts = plan([manual, a], now=120)
+    assert [x[:2] for x in acts] == [("start", 1)] and all(x[1] != 3 for x in acts)
 
 
 def test_end_of_one_event_frees_the_cameras_for_the_next_in_the_same_pass():
@@ -139,7 +143,7 @@ def schedule_body(start: datetime, end: datetime, **kw) -> dict:
     sd, stt = local(start)
     ed, et = local(end)
     body = {"name": f"acc sched {uuid.uuid4().hex[:6]}", "host": "Host", "event_type": "Wedding",
-            "start_date": sd, "start_time": stt, "end_date": ed, "end_time": et}
+            "start_date": sd, "start_time": stt, "end_date": ed, "end_time": et, "banquet_id": TEST_BANQUET}
     body.update(kw)
     return body
 
@@ -320,19 +324,48 @@ def test_manual_start_and_end_do_not_conflict_with_the_schedule(web, clean_sched
     assert starts == 1
 
 
+CAM = {"name": "Door", "source": "rtsp://admin:pw@192.168.1.64:554/Streaming/Channels/101", "role": "entry",
+       "line": [[0.1, 0.6], [0.9, 0.6]], "in_side": "right"}
+
+
 @db_only
-def test_scheduler_never_stops_a_running_event_for_another(web, clean_schedules, tmp_path):
+def test_scheduler_never_stops_a_running_event_that_uses_the_same_camera(web, clean_schedules, tmp_path):
     db = clean_schedules
     now = datetime.now(KOLKATA)
-    manual = web.post("/api/event-registry", json={"name": "acc manual", "host": "h"}).json()
+    manual = web.post("/api/event-registry", json={"name": "acc manual", "host": "h", "banquet_id": TEST_BANQUET}).json()
+    web.post(f"/api/cameras?event={manual['slug']}", json=CAM)
     web.post(f"/api/event-registry/{manual['slug']}/start")
     ev = make(web, now + timedelta(hours=1), now + timedelta(hours=2))
+    web.post(f"/api/cameras?event={ev['slug']}", json=CAM)  # the same physical camera
+    shift(db, ev["slug"], -1, 3600)
+    s = sched(tmp_path)
+    acts = s.tick()
+    manual_id = db.execute("SELECT id FROM events WHERE slug = %s", (manual["slug"],), fetch="one")[0]
+    assert ("waiting", ) == tuple(a[0] for a in acts if a[1] != manual_id)
+    assert reg.running_events(db) == [manual["slug"]]
+    note = web.get(f"/api/event-registry/{ev['slug']}").json()["phase_note"]
+    assert "waiting" in note and "acc manual" in note
+    assert all(a[1] == manual_id for a in s.tick())  # the note is written once, not every tick
+    # The manual event ends: the scheduled one starts on the next pass.
+    web.post(f"/api/event-registry/{manual['slug']}/stop")
+    assert ("start", ) == tuple(a[0] for a in s.tick() if a[1] != manual_id)
+    assert reg.running_events(db) == [ev["slug"]]
+
+
+@db_only
+def test_scheduler_starts_an_event_while_another_banquet_is_live(web, clean_schedules, tmp_path):
+    db = clean_schedules
+    now = datetime.now(KOLKATA)
+    manual = web.post("/api/event-registry", json={"name": "acc manual", "host": "h", "banquet_id": TEST_BANQUET}).json()
+    web.post(f"/api/cameras?event={manual['slug']}", json=CAM)
+    web.post(f"/api/event-registry/{manual['slug']}/start")
+    ev = make(web, now + timedelta(hours=1), now + timedelta(hours=2))
+    web.post(f"/api/cameras?event={ev['slug']}", json={**CAM, "source": CAM["source"].replace("101", "201")})
     shift(db, ev["slug"], -1, 3600)
     acts = sched(tmp_path).tick()
-    assert ("waiting", ) == tuple(a[0] for a in acts if a[1] != db.execute(
-        "SELECT id FROM events WHERE slug = %s", (manual["slug"],), fetch="one")[0])
-    assert reg.running_event(db) == manual["slug"]
-    assert "waiting" in web.get(f"/api/event-registry/{ev['slug']}").json()["phase_note"]
+    assert ("start", ev["slug"]) in {(a[0], s) for a in acts for s in [db.execute(
+        "SELECT slug FROM events WHERE id = %s", (a[1],), fetch="one")[0]]}
+    assert set(reg.running_events(db)) == {manual["slug"], ev["slug"]}
 
 
 @db_only

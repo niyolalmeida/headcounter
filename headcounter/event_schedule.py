@@ -2,14 +2,15 @@
 
 How it fits the existing system
 -------------------------------
-The camera processor already follows whichever event has ``status =
-'running'`` in PostgreSQL: it opens that event's camera workers, tracker,
-Re-ID and counting, and closes them (final checkpoint, pending photos
-drained) when the status changes. The scheduler never talks to cameras. It
-only flips that same status at the right moment, exactly like the Start and
-End buttons do, so there is still one camera worker system and it is never
-duplicated. A partial unique index already guarantees at most one running
-event.
+The camera processor follows every event that has ``status = 'running'``
+in PostgreSQL: it opens one independent session per running event (its
+camera workers, tracking, Re-ID and counting) and closes only that session
+(final checkpoint, pending photos drained) when its status changes. The
+scheduler never talks to cameras. It only flips that same status at the
+right moment, exactly like the Start and End buttons do, so camera workers
+are never duplicated. Several events (in different banquets) can run at
+once and start and end independently; two running events can never share a
+camera (event_registry.camera_conflicts).
 
 Lifecycle (``events.phase``, shown on the website)::
 
@@ -21,7 +22,8 @@ Lifecycle (``events.phase``, shown on the website)::
 Rules (also in README "Event scheduling"):
 
 * Due to start: ``phase = scheduled`` and ``starts_at <= now < ends_at``.
-  If another event is still running (started by hand), the scheduled event
+  Other running events don't matter, unless one uses the same camera (an
+  event of the same banquet started by hand): then the scheduled event
   waits, with a note, until that one ends; it never stops someone else's
   live event.
 * Due to end: ``status = running``, ``auto_end`` and ``ends_at <= now``.
@@ -163,14 +165,12 @@ def plan(events: list[EventState], now: float) -> list[tuple]:
                 actions.append(("completed", e.id, "final counts saved" if done else "camera processor released the event"))
         elif e.phase == "scheduled" and e.ends_at is not None and e.ends_at <= now:
             actions.append(("missed", e.id, "the scheduled time passed while the computer was off; not started late"))
+    # Every due event starts, independently of the others. Whether its cameras
+    # are free is checked when the start is applied (apply_action), because it
+    # depends on which cameras the events have.
     due = sorted((e for e in events if e.phase == "scheduled" and e.status != "running" and e.starts_at is not None
                   and e.starts_at <= now and (e.ends_at is None or e.ends_at > now)), key=lambda e: e.starts_at)
     for e in due:
-        if running:
-            note = "waiting: another event is still running"
-            if e.phase_note != note:
-                actions.append(("waiting", e.id, note))
-            continue
         actions.append(("start", e.id, "scheduled start time reached"))
         running.add(e.id)
     return actions
@@ -202,9 +202,11 @@ def apply_action(cur, action: str, event_id: int, note: str, actor: str = "sched
     """Apply one transition with a conditional UPDATE (idempotent: a repeat
     or a race finds the phase already changed and does nothing)."""
     if action == "start":
-        cur.execute("SELECT 1 FROM events WHERE status = 'running' AND id <> %s", (event_id,))
-        if cur.fetchone():
-            return False
+        from .event_registry import START_LOCK_KEY, camera_conflicts
+
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (START_LOCK_KEY,))
+        if camera_conflicts(cur, event_id):
+            return False  # see start_or_wait
         cur.execute("""UPDATE events SET status = 'running', ended_at = NULL, phase = 'starting', phase_note = '',
                               phase_changed_at = now(), run_started_at = now()
                        WHERE id = %s AND phase = 'scheduled' AND status <> 'running' AND deleting_at IS NULL
@@ -245,6 +247,21 @@ def apply_action(cur, action: str, event_id: int, note: str, actor: str = "sched
     return True
 
 
+def start_or_wait(cur, action: tuple, current_note: str) -> tuple | None:
+    """A due start whose cameras are used by another live event becomes a
+    "waiting" note (once) instead; None when there is nothing to do."""
+    if action[0] != "start":
+        return action
+    from .event_registry import START_LOCK_KEY, camera_conflicts
+
+    cur.execute("SELECT pg_advisory_xact_lock(%s)", (START_LOCK_KEY,))
+    conflicts = camera_conflicts(cur, action[1])
+    if not conflicts:
+        return action
+    note = "waiting: its cameras are in use by " + ", ".join(f"“{c['name']}”" for c in conflicts) + " (still live)"
+    return None if current_note == note else ("waiting", action[1], note)
+
+
 class EventScheduler:
     """Background thread in the dashboard process. Uses its own database
     connection so it never waits behind web requests."""
@@ -283,8 +300,10 @@ class EventScheduler:
                     cur.execute(STATE_SQL)
                     states = [EventState(r[0], r[1], r[2], r[3], _f(r[4]), _f(r[5]), bool(r[6]), _f(r[7]), _f(r[8]),
                                          _f(r[9]), _f(r[10]), r[11] or "") for r in cur.fetchall()]
+                    notes = {e.id: e.phase_note for e in states}
                     for action in plan(states, db_now if now is None else now):
-                        if apply_action(cur, *action):
+                        action = start_or_wait(cur, action, notes.get(action[1], ""))
+                        if action and apply_action(cur, *action):
                             applied.append(action)
         try:
             from .event_registry import finish_pending_deletions

@@ -37,6 +37,10 @@ URL = os.environ.get("HEADCOUNTER_TEST_DATABASE_URL")
 db_only = pytest.mark.skipif(not URL, reason="HEADCOUNTER_TEST_DATABASE_URL not set")
 SECRET = "Sup3rSecret!"
 LINK = f"rtsp://admin:{SECRET}@192.168.1.64:554/Streaming/Channels/102"
+# Every event belongs to a banquet now: the database fixture makes this one
+# (no cameras unless a test adds them under BANQUET_CAMERAS).
+TEST_BANQUET = "pytest-banquet"
+BANQUET_CAMERAS = f"/api/banquets/{TEST_BANQUET}/cameras"
 
 
 # =================================================================== fixtures
@@ -51,8 +55,10 @@ def database():
     db.execute("DELETE FROM saved_cameras")
     db.execute("""INSERT INTO app_settings (key, value) VALUES ('camera_setup_seeded', '{}')
                   ON CONFLICT (key) DO NOTHING""")
+    db.execute("""INSERT INTO banquets (slug, name) VALUES (%s, 'Pytest banquet')
+                  ON CONFLICT (slug) DO UPDATE SET status = 'active', deleted_at = NULL""", (TEST_BANQUET,))
     yield db
-    # Leave no running event behind for other tests (only one may run).
+    # Leave no running event behind for other tests.
     db.execute("UPDATE events SET status = 'stopped' WHERE status = 'running' AND slug LIKE 'acc-%%'")
 
 
@@ -80,7 +86,7 @@ def web(monkeypatch, tmp_path, database):
 
 def new_event(c, name=None, host="Acceptance host", request_id=None):
     name = name or f"Acc {uuid.uuid4().hex[:6]}"
-    r = c.post("/api/event-registry", json={"name": name, "host": host, "request_id": request_id})
+    r = c.post("/api/event-registry", json={"name": name, "host": host, "request_id": request_id, "banquet_id": TEST_BANQUET})
     assert r.status_code == 201, r.text
     return r.json()
 
@@ -167,15 +173,41 @@ def test_a05_events_survive_a_restart_and_can_be_reopened(web, monkeypatch):
 
 
 @db_only
-def test_a06_only_one_event_runs_and_starting_another_stops_it(web):
+def test_a06_events_with_their_own_cameras_run_at_the_same_time(web):
+    """Several events run at once (one per banquet). Starting one never stops
+    another, unless they need the same camera (see test_a06b)."""
     a, b = acc_slug_event(web), acc_slug_event(web)
+    web.post(f"/api/cameras?event={a['slug']}", json=entry_cam(link=LINK))
+    web.post(f"/api/cameras?event={b['slug']}", json=entry_cam(link=LINK.replace("/102", "/202")))
     assert web.post(f"/api/event-registry/{a['slug']}/start").json()["status"] == "running"
-    assert web.get("/api/event-registry").json()["running"] == a["slug"]
-    web.post(f"/api/event-registry/{b['slug']}/start")
-    assert web.get(f"/api/event-registry/{a['slug']}").json()["status"] == "stopped"
-    assert web.get("/api/event-registry").json()["running"] == b["slug"]
+    assert web.post(f"/api/event-registry/{b['slug']}/start").json()["status"] == "running"
+    assert web.get(f"/api/event-registry/{a['slug']}").json()["status"] == "running"
+    listed = web.get("/api/event-registry").json()
+    assert {a["slug"], b["slug"]} <= set(listed["running_events"])
     assert web.post(f"/api/event-registry/{b['slug']}/stop").json()["status"] == "stopped"
+    assert web.get(f"/api/event-registry/{a['slug']}").json()["status"] == "running"  # ending b leaves a alone
+    assert web.post(f"/api/event-registry/{a['slug']}/stop").json()["status"] == "stopped"
     assert web.post("/api/event-registry/nope-0000/start").status_code == 404
+
+
+@db_only
+def test_a06b_two_live_events_can_never_share_a_camera(web):
+    a, b = acc_slug_event(web), acc_slug_event(web)
+    web.post(f"/api/cameras?event={a['slug']}", json=entry_cam(link=LINK))
+    # The same camera, typed with another user name: still the same stream.
+    web.post(f"/api/cameras?event={b['slug']}", json=entry_cam(link=LINK.replace("admin:", "viewer:")))
+    assert web.post(f"/api/event-registry/{a['slug']}/start").json()["status"] == "running"
+    r = web.post(f"/api/event-registry/{b['slug']}/start")
+    assert r.status_code == 409 and a["name"] in r.json()["detail"]["message"]
+    assert r.json()["detail"]["conflicts"][0]["slug"] == a["slug"]
+    no_secret(r)
+    assert web.get(f"/api/event-registry/{b['slug']}").json()["status"] == "setup"
+    assert web.get(f"/api/event-registry/{a['slug']}").json()["status"] == "running"
+    # The host confirms ending the other event: the old one-at-a-time behaviour.
+    r = web.post(f"/api/event-registry/{b['slug']}/start", json={"end_conflicting": True})
+    assert r.json()["status"] == "running"
+    assert web.get(f"/api/event-registry/{a['slug']}").json()["status"] == "stopped"
+    web.post(f"/api/event-registry/{b['slug']}/stop")
 
 
 # =================================================================== B. cameras
@@ -829,6 +861,9 @@ def test_f51_start_event_is_all_or_nothing(web, database, monkeypatch):
     from headcounter import event_registry as reg
 
     a, b = acc_slug_event(web), acc_slug_event(web)
+    # b needs a's camera, so starting b (confirmed by the host) ends a first.
+    web.post(f"/api/cameras?event={a['slug']}", json=entry_cam())
+    web.post(f"/api/cameras?event={b['slug']}", json=entry_cam())
     reg.start_event(database, a["slug"])
     real_cursor = database._conn.cursor
 
@@ -853,9 +888,9 @@ def test_f51_start_event_is_all_or_nothing(web, database, monkeypatch):
 
     monkeypatch.setattr(database._conn, "cursor", lambda *x, **k: Boom(real_cursor(*x, **k)))
     with pytest.raises(RuntimeError):
-        reg.start_event(database, b["slug"])
+        reg.start_event(database, b["slug"], end_conflicting=True)
     monkeypatch.undo()
-    assert reg.running_event(database) == a["slug"]  # the old event was not left stopped
+    assert reg.is_running(database, a["slug"]) and not reg.is_running(database, b["slug"])  # a was not left stopped
 
 
 def test_f52_camera_reconnect_with_new_track_numbers_counts_nobody_again(tmp_path):

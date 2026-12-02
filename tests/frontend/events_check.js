@@ -1,15 +1,16 @@
 // Browser check of the Events dashboard, the two-step Create Event wizard,
-// the event workspace, event photos and event deletion, against a running
+// Banquet Setup, the event workspace, event photos and event deletion, against a running
 // dashboard. No camera or camera processor is needed.
 //
 //   HC_URL=http://localhost:8000 HC_PASSWORD=... node tests/frontend/events_check.js
 //   HC_SHOTS=artifacts/ui-screenshots  (optional: save screenshots there)
 //
 // Needs Node and Playwright (npm i playwright). It creates events whose names
-// start with "UI check", one Camera Setup camera called "UI check camera"
-// (an unreachable link with a password, to prove the password never reaches
-// the browser), and deletes all of them again at the end. Other events and
-// cameras are left alone. The browser runs in New York time to prove that
+// start with "UI check", a banquet "UI check Hall" (made through the Banquet
+// Setup page) with one camera called "UI check camera" (an unreachable link
+// with a password, to prove the password never reaches the browser), and
+// deletes all of them again at the end. Other events, banquets and cameras
+// are left alone. The browser runs in New York time to prove that
 // every event time is shown in the venue's time zone, not the browser's.
 
 const { chromium } = require("playwright");
@@ -75,13 +76,45 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   const vToday = venue({ year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const dayPlus = (n) => { const [y, m, d] = vToday.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
 
-  // A Camera Setup camera with a password in its link: new events copy it.
-  const cam = await api("/api/camera-setup", { method: "POST", body: JSON.stringify({ name: "UI check camera", location: "Entry", source: CAM_SOURCE, role: "entry", enabled: true }) });
-  check(cam.status === 201 && !JSON.stringify(cam.body).includes(SECRET), "Camera Setup camera added; its password is masked in the response");
-
   // ---- sidebar
   const nav = await page.locator("#nav").innerText();
-  check(/Events/.test(nav) && /Create Event/.test(nav) && /Camera Setup/.test(nav) && /Settings/.test(nav), "sidebar: Events, Create Event, Camera Setup, Settings");
+  check(/Events/.test(nav) && /Create Event/.test(nav) && /Banquet Setup/.test(nav) && /Settings/.test(nav) && !/Camera Setup/.test(nav), "sidebar: Events, Create Event, Banquet Setup, Settings (no global Camera Setup)");
+  if ((await api("/api/banquets")).body.banquets.some((b) => b.name.startsWith("UI check"))) { console.error("A banquet named \"UI check…\" already exists; delete it first."); process.exit(2); }
+
+  // ---- Banquet Setup: add a banquet through the page, then its camera
+  await page.goto(`${URL}/#/cameras`);
+  await page.waitForFunction(() => location.hash === "#/banquets");
+  check(true, "the old Camera Setup address opens Banquet Setup");
+  await page.waitForSelector("main h1");
+  const bqHead = await page.textContent("main .page-head");
+  check(/Banquet Setup/.test(bqHead) && /Manage your banquet halls and their permanently assigned CCTV cameras\./.test(bqHead) && /Add Banquet/i.test(bqHead), "Banquet Setup: title, description and Add Banquet button");
+  await page.click("main .page-head .btn.primary");
+  await page.waitForSelector("#bq-dialog[open]");
+  await page.click("#bq-save");
+  check(/Enter the banquet name/.test(await page.textContent("#bq-error")), "the banquet name is required");
+  if (SHOTS) await shot(page, "1440-banquet-dialog");
+  await page.fill("#bq-form [name=name]", "UI check Hall");
+  await page.click("#bq-save");
+  await page.waitForFunction(() => /^#\/banquets\/.+/.test(location.hash), null, { timeout: 15000 });
+  const bq = decodeURIComponent((await page.evaluate(() => location.hash)).split("/")[2]);
+  check(/^ui-check-hall-[0-9a-f]{4}$/.test(bq), "the banquet gets a permanent Banquet ID", bq);
+  await page.waitForSelector("main .page-head h1");
+  check(/UI check Hall/.test(await page.textContent("main .page-head")), "the new banquet opens");
+  const dup = await api("/api/banquets", { method: "POST", body: JSON.stringify({ name: "ui check hall" }) });
+  check(dup.status === 400, "a second banquet with the same name is refused", dup.body && dup.body.detail);
+  const cam = await api(`/api/banquets/${bq}/cameras`, { method: "POST", body: JSON.stringify({ name: "UI check camera", location: "Entry", source: CAM_SOURCE, role: "entry", enabled: true }) });
+  check(cam.status === 201 && !JSON.stringify(cam.body).includes(SECRET), "banquet camera added; its password is masked in the response");
+  await page.reload();
+  await page.waitForSelector(".cam-row");
+  check(!(await page.content()).includes(SECRET), "the banquet page never shows the camera password");
+  if (SHOTS) await shot(page, "1440-banquet");
+  await page.goto(`${URL}/#/banquets`);
+  await page.waitForSelector(".bq-card:not(.skel-card)");
+  const bqCard = await page.locator(".bq-card", { hasText: "UI check Hall" }).innerText();
+  check(/Active/.test(bqCard) && new RegExp(bq).test(bqCard) && /Camera/.test(bqCard), "banquet card: name, Banquet ID, status and cameras");
+  if (SHOTS) await shot(page, "1440-banquets");
+  await page.goto(`${URL}/#/events`);
+  await page.waitForSelector("main h1");
   check(!/People/.test(nav), "no global People section in the sidebar");
   check(await page.locator("#nav a[aria-current=page]").innerText() === "Events", "the current page is highlighted in the sidebar");
 
@@ -94,6 +127,15 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   check(await page.isVisible("#wz-form-1"), "Continue with an empty form stays on step 1");
   check((await page.textContent("#err-name")).length > 0, "missing name is explained", await page.textContent("#err-name"));
   check((await page.textContent("#err-type")).length > 0, "missing event type is explained", await page.textContent("#err-type"));
+  check(/banquet/i.test(await page.textContent("#err-banquet")), "missing banquet is explained", await page.textContent("#err-banquet"));
+  await page.click("#wz-banquet");
+  await page.fill("#wz-banquet", "ui check h");
+  await page.waitForSelector("#wz-banquet-list:not([hidden]) [role=option]");
+  const opts = await page.$$eval("#wz-banquet-list [role=option] .combo-name", (o) => o.map((x) => x.textContent));
+  check(opts.length >= 1 && opts.every((t) => /UI check Hall/i.test(t)), "the banquet list is searchable", opts.join(", "));
+  check(/1 camera/.test(await page.textContent("#wz-banquet-list")), "the list shows each banquet's cameras");
+  await page.keyboard.press("Enter");
+  check(await page.inputValue("#wz-banquet") === "UI check Hall" && await page.textContent("#err-banquet") === "", "Enter picks the banquet and clears the error");
   const types = await page.$$eval("#wz-form-1 [name=event_type] option", (o) => o.map((x) => x.value).filter(Boolean));
   check(types.join("|") === "Wedding|Engagement|Pre-wedding|Baby Shoot|Birthday Party|Communion|Anniversary|Corporate Event|Other", "event types are exactly the nine required", types.join(", "));
   await page.fill("#wz-form-1 [name=name]", "UI check Wedding");
@@ -125,7 +167,7 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   // ---- Back keeps everything
   await page.click("#wz-back");
   check(await page.inputValue("#wz-form-1 [name=name]") === "UI check Wedding" && await page.inputValue("#wz-form-1 [name=end_time]") === "23:30"
-    && await page.inputValue("#wz-form-1 [name=event_type]") === "Wedding", "Back to Event Details keeps every value");
+    && await page.inputValue("#wz-form-1 [name=event_type]") === "Wedding" && await page.inputValue("#wz-banquet") === "UI check Hall", "Back to Event Details keeps every value, banquet included");
   await page.click("#wz-next");
 
   // ---- photo validation
@@ -181,14 +223,16 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   check(ev1 && ev1.name === "UI check Wedding" && ev1.event_type === "Wedding" && ev1.phase === "scheduled", "event created, scheduled, with its type", ev1 && ev1.phase);
   check(ev1 && ev1.starts_local.date === dayPlus(2) && ev1.starts_local.time === "18:00" && ev1.ends_local.time === "23:30", "start and end saved in venue time");
   check(ev1 && ev1.cover && ev1.cover.y === 60, "the photo was saved with its framing", ev1 && JSON.stringify(ev1.cover));
+  check(ev1 && ev1.banquet_id === bq && ev1.banquet_name === "UI check Hall", "the event is in the chosen banquet");
   const cams1 = (await api(`/api/cameras?event=${slug1}`)).body.cameras;
-  check(cams1.some((c) => c.name === "UI check camera"), "the enabled Camera Setup camera was assigned to the event");
+  check(cams1.some((c) => c.name === "UI check camera"), "the banquet's enabled camera was assigned to the event automatically");
   await page.waitForSelector(".event-head .event-title");
   check(await page.textContent(".event-title") === "UI check Wedding", "the new event opens");
   check(await page.isVisible(".toast"), "a success message is shown", await page.textContent(".toast").catch(() => ""));
   const tabs = await page.$$eval(".tabs a", (a) => a.map((x) => x.textContent.trim()));
   check(tabs.join("|") === "Overview|Live Cameras|People|Activity|Event Settings", "event tabs: Overview, Live Cameras, People, Activity, Event Settings", tabs.join(", "));
   const head = await page.textContent(".event-head");
+  check(/UI check Hall/.test(head), "header shows the banquet");
   check(/Wedding/.test(head) && /Scheduled/.test(head) && /(6:00\s?pm|18:00)/i.test(head) && /Events/.test(head), "header: back link, type, status and venue-time schedule");
   check(await page.evaluate(() => { const i = document.querySelector(".event-thumb img"); return !!i && i.complete && i.naturalWidth > 0; }), "header shows the cover thumbnail");
   await page.waitForTimeout(400);
@@ -208,6 +252,7 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   await page.fill("#wz-form-1 [name=end_time]", "01:00");
   await page.selectOption("#wz-form-1 [name=event_type]", "Other");
   await page.fill("#wz-form-1 [name=event_type_other]", "Naming ceremony");
+  await page.click("#wz-banquet"); await page.fill("#wz-banquet", "UI check Hall"); await page.keyboard.press("Enter");
   await page.click("#wz-next");
   await page.click("#wz-skip");
   await page.waitForFunction(() => /#\/e\/[^/]+\/overview/.test(location.hash), null, { timeout: 15000 });
@@ -225,6 +270,7 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   await page.fill("#wz-form-1 [name=end_date]", dayPlus(2));
   await page.fill("#wz-form-1 [name=end_time]", "22:00");
   await page.selectOption("#wz-form-1 [name=event_type]", "Birthday Party");
+  await page.click("#wz-banquet"); await page.fill("#wz-banquet", "UI check Hall"); await page.keyboard.press("Enter");
   await page.click("#wz-next");
   await page.click("#wz-skip");
   await page.waitForFunction(() => document.getElementById("wz-error").textContent.length > 0);
@@ -242,12 +288,14 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   // A past event (made through the API: it ran and ended).
   // Schedules in the past are refused, so this one is dated yesterday without
   // a schedule (like events made before scheduling existed), started and ended.
-  const refused = await api("/api/event-registry", { method: "POST", body: JSON.stringify({ name: "UI check Past", host: "Past", request_id: `uicheck-p-${Date.now()}`, event_type: "Anniversary", start_date: dayPlus(-1), start_time: "10:00", end_date: dayPlus(-1), end_time: "11:00" }) });
+  const refused = await api("/api/event-registry", { method: "POST", body: JSON.stringify({ name: "UI check Past", host: "Past", request_id: `uicheck-p-${Date.now()}`, banquet_id: bq, event_type: "Anniversary", start_date: dayPlus(-1), start_time: "10:00", end_date: dayPlus(-1), end_time: "11:00" }) });
   check(refused.status === 400, "a schedule that has already ended is refused by the server", refused.body && refused.body.detail);
-  const past = await api("/api/event-registry", { method: "POST", body: JSON.stringify({ name: "UI check Anniversary", host: "Past", request_id: `uicheck-${Date.now()}`, event_type: "Anniversary", event_date: dayPlus(-1) }) });
+  const past = await api("/api/event-registry", { method: "POST", body: JSON.stringify({ name: "UI check Anniversary", host: "Past", request_id: `uicheck-${Date.now()}`, banquet_id: bq, event_type: "Anniversary", event_date: dayPlus(-1) }) });
   const slug4 = past.body.slug;
   await api(`/api/event-registry/${slug4}/start`, { method: "POST" });
   await api(`/api/event-registry/${slug4}/stop`, { method: "POST" });
+  const noHall = await api("/api/event-registry", { method: "POST", body: JSON.stringify({ name: "UI check No hall", host: "x", request_id: `uicheck-n-${Date.now()}`, event_type: "Other", event_type_other: "x", event_date: dayPlus(3) }) });
+  check(noHall.status === 400, "an event without a banquet is refused by the server", noHall.body && noHall.body.detail);
 
   // ---- Events page: cards, grouping, filters
   await page.goto(`${URL}/#/events`);
@@ -257,6 +305,7 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   check(groups[0] === "Today" && groups.includes("Upcoming") && groups.includes("Yesterday"), "groups: Today, Upcoming, Yesterday", groups.join(", "));
   const card1 = page.locator(".ev-card", { hasText: "UI check Wedding" });
   const cardText = await card1.innerText();
+  check(/UI check Hall/.test(cardText), "card shows the banquet");
   check(/Wedding/.test(cardText) && /Scheduled/.test(cardText) && /Unique guests/.test(cardText) && /Entries/.test(cardText) && /Camera/.test(cardText), "card: type, status, guests, entries, cameras");
   check(await card1.locator(".ev-cover img").evaluate((i) => i.complete && i.naturalWidth > 0), "card shows the cover photo");
   check(await page.locator(".ev-card", { hasText: "UI check Naming Ceremony" }).locator(".ph").count() === 1, "an event without a photo shows its type placeholder");
@@ -320,10 +369,24 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   await page.waitForTimeout(500);
   check(/Scheduled/.test(await page.textContent(".schedule-log")), "Activity: start and end history lists the scheduling");
 
+  // ---- a banquet with scheduled events can't be deleted; the events are listed
+  const busy = await api(`/api/banquets/${bq}`, { method: "DELETE", body: JSON.stringify({ confirm: "UI check Hall" }) });
+  check(busy.status === 409 && busy.body.detail.events.some((e) => e.slug === slug1), "deleting a banquet with scheduled events is refused and lists them", busy.body && JSON.stringify(busy.body.detail).slice(0, 120));
+  await page.goto(`${URL}/#/banquets`);
+  await page.waitForSelector(".bq-card:not(.skel-card)");
+  await page.locator(".bq-card", { hasText: "UI check Hall" }).locator(".ev-menu-btn").click();
+  await page.locator(".menu .danger").click();
+  await page.waitForSelector("#confirm-dialog[open]");
+  check(/can’t be deleted while/.test(await page.textContent("#confirm-body")), "the delete dialog says scheduled events block it");
+  await page.fill("#confirm-type", "UI check Hall");
+  await page.click("#confirm-ok");
+  await page.waitForFunction(() => /still in use/.test(document.querySelector("#confirm-dialog[open] h2")?.textContent || ""), null, { timeout: 10000 });
+  check(/UI check Wedding/.test(await page.textContent("#confirm-body")), "the blocking events are listed by name");
+  if (SHOTS) await shot(page, "1440-banquet-in-use");
+  await page.click("#confirm-ok");
+  check((await api(`/api/banquets/${bq}`)).status === 200, "the banquet is kept");
+
   // ---- password never reached the browser
-  await page.goto(`${URL}/#/cameras`);
-  await page.waitForSelector(".cam-row");
-  check(!(await page.content()).includes(SECRET), "Camera Setup page never shows the camera password");
   check(leaked.length === 0, "no API response contained the camera password", leaked.join(", "));
 
   // ---- phone width
@@ -350,6 +413,7 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   await p2.fill("#wz-form-1 [name=host]", "Phone");
   await p2.fill("#wz-form-1 [name=start_date]", dayPlus(9));
   await p2.selectOption("#wz-form-1 [name=event_type]", "Engagement");
+  await p2.click("#wz-banquet"); await p2.fill("#wz-banquet", "UI check Hall"); await p2.keyboard.press("Enter");
   await p2.click("#wz-next");
   await p2.waitForTimeout(400);
   check(await p2.isVisible("#wz-choose"), "step 2 shows the Choose Photo button on a phone");
@@ -370,7 +434,7 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   await page.locator(".menu .danger").click();
   await page.waitForSelector("#confirm-dialog[open]");
   const body = await page.textContent("#confirm-body");
-  check(/guest photographs/i.test(body) && /cover photograph/i.test(body) && /Camera Setup and other events are not affected/.test(body), "delete confirmation lists what will be removed");
+  check(/guest photographs/i.test(body) && /cover photograph/i.test(body) && /Banquet Setup and other events/.test(body), "delete confirmation lists what will be removed");
   check(await page.isDisabled("#confirm-ok"), "Delete stays disabled until the name is typed");
   if (SHOTS) await shot(page, "1440-delete-confirm");
   await page.fill("#confirm-type", "UI check");
@@ -381,15 +445,15 @@ async function makeImage(page, type, w = 1800, h = 1200) {
   const gone = await api(`/api/event-registry/${slug3}`);
   check(gone.status === 404, "the event is deleted", `HTTP ${gone.status}`);
   check((await api(`/api/event-registry/${slug1}`)).status === 200 && (await api(`/api/event-registry/${slug2}`)).status === 200, "the other events are untouched");
-  check((await api("/api/camera-setup")).body.cameras.some((c) => c.name === "UI check camera"), "Camera Setup is untouched");
+  check((await api(`/api/banquets/${bq}/cameras`)).body.cameras.some((c) => c.name === "UI check camera"), "the banquet's cameras are untouched");
 
   check(errors.length === 0, "no JavaScript errors", errors.slice(0, 3).join(" | "));
 
   // ---- clean up (unless keeping the events for screenshots)
   if (!process.env.HC_KEEP) {
     for (const [s, n] of [[slug1, "UI check Wedding"], [slug2, "UI check Naming Ceremony"], [slug4, "UI check Anniversary"]]) await api(`/api/event-registry/${s}`, { method: "DELETE", body: JSON.stringify({ confirm: n }) });
-    const camId = (await api("/api/camera-setup")).body.cameras.find((c) => c.name === "UI check camera");
-    if (camId) await api(`/api/camera-setup/${camId.id}`, { method: "DELETE" });
+    const del = await api(`/api/banquets/${bq}`, { method: "DELETE", body: JSON.stringify({ confirm: "UI check Hall" }) });
+    if (del.status !== 200) console.log(`note: banquet UI check Hall not removed (HTTP ${del.status})`);
   }
   await browser.close();
   console.log(failures ? `\n${failures} check(s) FAILED` : "\nAll checks passed");

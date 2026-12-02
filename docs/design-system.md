@@ -136,7 +136,7 @@ Shadows are a soft offset plus a blur, never a halo:
 - The brand mark (36 px light-blue rounded square with a charcoal two-person
   glyph) sits beside the name and "Guest counting".
 - Navigation: Events, Create Event (with a small light-blue plus tile),
-  Camera Setup and Settings. Items are 44 px tall.
+  Banquet Setup and Settings. Items are 44 px tall.
 - **Selected item:** white surface, border and `--shadow-1`, with the icon in
   `--sky-ink`. There is no coloured side bar.
 - The footer shows the processor status (dot plus words) and the venue clock.

@@ -126,7 +126,7 @@ def test_each_event_downloads_only_its_own_people(web, database, tmp_path):
     run_guests(web, database, b["slug"], (150,), tmp_path)
     ma, za = fetch_zip(web, a["slug"])
     mb, zb = fetch_zip(web, b["slug"])
-    assert ma["filename"] == "acc_Zip_Wedding_People_Data.zip" and (ma["guests"], mb["guests"]) == (2, 1)
+    assert ma["filename"] == "Pytest_banquet_acc_Zip_Wedding_People_Data.zip" and (ma["guests"], mb["guests"]) == (2, 1)
     assert ma["photos"] > 0 and mb["photos"] > 0 and ma["skipped"] == mb["skipped"] == 0
     for z, slug, guests in ((za, a["slug"], {"GUEST_001", "GUEST_002"}), (zb, b["slug"], {"GUEST_001"})):
         names = z.namelist()

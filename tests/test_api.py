@@ -38,15 +38,15 @@ def test_page_is_utf8_with_style_and_script_inlined(client):
     r = client.get("/", auth=("admin", "secret"))
     assert r.headers["content-type"] == "text/html; charset=utf-8"
     html = r.content.decode("utf-8")
-    assert "Camera Setup" in html and "â" not in html  # curly quotes and … survive (no cp1252 garbling)
-    assert "venue’s cameras" in html
+    assert "Banquet Setup" in html and "â" not in html  # curly quotes and … survive (no cp1252 garbling)
+    assert "banquet’s cameras" in html
     assert "<style>" in html and 'href="app.css"' not in html
     assert "renderEventView" in html and 'src="app.js"' not in html
     assert "headcounter-theme" in html and "data-theme" in html
     assert "data-count-mode" in html and "headcounter-count" in html and 'id: "total"' in html
     assert "Peak arrival" in html and 'id: "peak-chart"' in html and "every 15 minutes" in html.replace("every ${mins} minutes", "every 15 minutes")
     # two levels of navigation: app pages and the pages inside one event
-    for route in ("#/events", "#/cameras", "#/settings"):
+    for route in ("#/events", "#/banquets", "#/settings"):
         assert route in html
     for page in ('"overview"', '"live"', '"people"', '"activity"', '"settings"'):
         assert page in html

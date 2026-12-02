@@ -1,13 +1,17 @@
-// Browser check of Camera Setup (the venue's permanent cameras) against a
-// running dashboard and a REAL camera or network video stream.
+// Browser check of a banquet's cameras in Banquet Setup (the permanent
+// cameras of one hall) against a running dashboard and a REAL camera or
+// network video stream.
 //
 //   HC_URL=http://localhost:8000 HC_PASSWORD=... \
 //   HC_SOURCE="rtsp://user:pass@192.168.1.64:554/Streaming/Channels/102" \
 //   node tests/frontend/cameras_check.js
 //
-// Needs Node and Playwright (npm i playwright). It adds a camera called
-// "Camera check" through the page, tests it, edits it, turns it off and on,
-// and removes it again. Other cameras and all events are left alone.
+// Needs Node and Playwright (npm i playwright). It adds a banquet called
+// "Camera check hall" and, through its page, a camera called "Camera check";
+// tests it, edits it, turns it off and on, removes it and deletes the banquet
+// again. Other banquets, cameras and all events are left alone. If the link
+// is already a camera of another banquet, that is refused (one camera, one
+// banquet): use a link that isn't saved yet.
 // Fails if the camera password ever reaches the browser.
 
 const { chromium } = require("playwright");
@@ -23,6 +27,7 @@ if (!PASSWORD || !SOURCE) {
 }
 const secret = (SOURCE.match(/^[a-z]+:\/\/[^:/@]+:([^@]+)@/i) || [])[1] || null;
 const NAME = "Camera check";
+const HALL = "Camera check hall";
 
 let failures = 0;
 const check = (ok, what, extra = "") => {
@@ -41,16 +46,26 @@ const check = (ok, what, extra = "") => {
     try { if ((await r.text()).includes(secret)) leaked.push(r.url()); } catch { /* binary */ }
   });
   page.on("websocket", (ws) => ws.on("framereceived", (f) => { if (secret && String(f.payload).includes(secret)) leaked.push(ws.url()); }));
-  const setup = () => page.evaluate(async () => (await (await fetch("/api/camera-setup")).json()).cameras);
+  const api = (path, opts = {}) => page.evaluate(async ([path, opts]) => {
+    const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  }, [path, opts]);
+  let bq = null;
+  const setup = async () => (await api(`/api/banquets/${bq}/cameras`)).body.cameras;
   const row = () => page.locator(".cam-row", { hasText: NAME });
 
-  await page.goto(`${URL}/#/cameras`);
+  await page.goto(`${URL}/#/banquets`);
   await page.waitForSelector("main h1");
-  check((await page.textContent("main h1")) === "Camera Setup", "Camera Setup page opens");
-  if ((await setup()).some((c) => c.name === NAME)) { console.error(`A camera called "${NAME}" already exists; remove it first.`); process.exit(2); }
+  check((await page.textContent("main h1")) === "Banquet Setup", "Banquet Setup page opens");
+  const made = await api("/api/banquets", { method: "POST", body: JSON.stringify({ name: HALL }) });
+  if (made.status !== 201) { console.error(`Could not add the banquet "${HALL}" (${made.body && made.body.detail}); delete it first.`); process.exit(2); }
+  bq = made.body.banquet_id;
+  await page.goto(`${URL}/#/banquets/${bq}`);
+  await page.waitForFunction((n) => document.querySelector("main h1")?.textContent === n, HALL);
+  check(true, "the banquet's page opens");
 
   // Add.
-  await page.getByRole("button", { name: /^Add (camera|your first camera)$/ }).first().click();
+  await page.getByRole("button", { name: /^Add camera$/i }).first().click();
   await page.waitForSelector("#cam-dialog[open]");
   await page.fill("#cam-form [name=name]", NAME);
   await page.fill("#cam-form [name=location]", "Check");
@@ -100,6 +115,8 @@ const check = (ok, what, extra = "") => {
   await page.waitForTimeout(1200);
   check(!(await setup()).some((c) => c.name === NAME), "camera removed after confirming");
 
+  const del = await api(`/api/banquets/${bq}`, { method: "DELETE", body: JSON.stringify({ confirm: HALL }) });
+  check(del.status === 200, "the test banquet is deleted again");
   check(errors.length === 0, "no JavaScript errors", errors.join(" | "));
   check(leaked.length === 0, "camera password never reached the browser", leaked.join(", "));
   await browser.close();
