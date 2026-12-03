@@ -65,7 +65,7 @@ def test_page_is_utf8_with_style_and_script_inlined(client):
     assert "banquet’s cameras" in html
     assert "<style>" in html and 'href="app.css"' not in html
     assert "renderEventView" in html and 'src="app.js"' not in html
-    assert "Log out" in html
+    assert "Log out" in html and 'id: "settings-logout"' in html
     assert "headcounter-theme" in html and "data-theme" in html
     assert "data-count-mode" in html and "headcounter-count" in html and 'id: "total"' in html
     assert "Peak arrival" in html and 'id: "peak-chart"' in html and "every 15 minutes" in html.replace("every ${mins} minutes", "every 15 minutes")
