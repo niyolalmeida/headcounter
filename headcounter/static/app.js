@@ -1294,7 +1294,9 @@ function renderSettings(main) {
     h("div", { class: "label-col" }, h("h2", null, "Help")),
     h("div", { class: "block help prose" },
       h("p", null, "Change a setting: open the ", h("code", null, ".env"), " file in the Headcounter folder with Notepad, change the value, then run ", h("code", null, ".\\hc restart"), "."),
-      h("p", null, "Forgot the dashboard password: in the Headcounter folder run ", h("code", null, ".\\hc reset-password"), ". It prints a new one."))));
+      h("p", null, "Forgot the dashboard password: in the Headcounter folder run ", h("code", null, ".\\hc reset-password"), ". It prints a new one.")),
+    h("div", { class: "label-col" }, h("h2", null, "Account"), h("p", null, "Ends the session on this browser. The account stays.")),
+    h("div", { class: "block" }, h("button", { type: "button", class: "btn", id: "settings-logout", onclick: logout }, "Log out"))));
   main.append(page);
   applyCountMode(document.documentElement.dataset.count);
   api("/api/settings").then((s) => {
