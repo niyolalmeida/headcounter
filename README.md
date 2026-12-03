@@ -1,71 +1,110 @@
 # Headcounter
 
-Accurate, de-duplicated guest headcounts from venue CCTV, for caterers at
-weddings and events.
+A wedding caterer needs one number: how many different guests came. A door
+counter, or a camera that only detects people, counts the same guest again
+every time they walk past, stand in view, or appear on another camera. A
+power cut often loses that number.
 
-* **Live count** of people inside, plus the number of **unique guests** (the
-  number that matters for catering).
-* **Everything from the website**: create an event (name + host), add its
-  cameras (name, RTSP link, role ENTRY / EXIT / MONITORING), drag the
-  counting line across the doorway, press **Start event**. No Notepad, no
-  config files.
-* **One real person = one guest ID** (`GUEST_001`, `GUEST_002`, ...) for the whole
-  event, recognised by body and clothing appearance (no face recognition,
-  no names), so nobody is counted twice: not when they stand in view for an
-  hour, walk past again, show up on another camera, or leave and come back.
-* **One folder per guest** (`People/GUEST_001/photos/`), with up to 5 photos per
-  camera of only that person, plus `metadata.json`. Browse them on the **People** page.
-* **Unsure? Not counted.** A match the system isn't sure about goes to a
-  review queue instead of changing the count.
-* **Survives power cuts**: IDs, counts and photos resume where they stopped.
-* **Keeps photos for 21 days** (configurable), then deletes them.
-* **Live CCTV monitoring**: every camera's live video with person boxes
-  (`PERSON #104 | 96%`), ONLINE/OFFLINE status, FPS, and a live activity
-  feed; add, test and edit cameras from the dashboard.
-* Runs on **Windows 10/11** or **Ubuntu**, no Docker needed. Docker is optional.
+Headcounter watches the venue's existing CCTV. It gives each person one
+anonymous guest number for the event, from clothing and build, not from a
+face. The live unique-guest count is on a website. A match the system is not
+sure about goes to review and is not counted.
 
-**New here? Follow [TESTING.md](TESTING.md)**: install, connect a camera, and test with a phone video.
+* One person stays one guest (`GUEST_001`) for the whole event, on every camera.
+* Banquets, cameras and events are set up on the website.
+* Guest numbers, counts and photos are saved as they happen, so a restart continues.
+* Windows or Ubuntu. Docker is optional.
 
----
+A longer test guide is in [TESTING.md](TESTING.md).
 
-## How it works
+## Architecture
 
+![From the camera to one guest number](docs/architecture.png)
+
+Cameras are read on this computer. The processor finds people, decides who
+they are, counts doorway crossings, and writes the result to PostgreSQL and
+to a folder per guest. The dashboard reads that database. Live video is
+passed from the processor to the dashboard on a private link
+(`127.0.0.1:8001`), so the browser never opens a camera.
+
+## Install
+
+You need a PC with a graphics card. An NVIDIA card is the fastest. AMD and
+Intel cards work on Windows. CPU only is fine for a test video, and too slow
+for several live cameras. Use Windows 10/11 or Ubuntu 22.04/24.04. Put a UPS
+on the PC, the camera switch and the router.
+
+### Windows
+
+1. Update the graphics driver (NVIDIA or AMD).
+2. Put this project in `C:\headcounter` (Download ZIP on GitHub, or `git clone`).
+3. Double-click `setup-windows.cmd`. It installs Python, PostgreSQL, the
+   models, and a task that starts the app at boot. It prints the dashboard password.
+4. Open http://localhost:8000 and sign in. The user name is `admin`. The
+   password is the one just printed (also saved in `.env`).
+5. On **Banquet Setup**, add the hall, then its cameras: name, RTSP link,
+   role (Entry, Exit or Monitoring), **Test connection**, and drag the
+   counting line across the doorway.
+6. **Create Event**, choose that banquet, then **Start Event Now**.
+7. If counting is not running, open a command window in `C:\headcounter` and
+   run `hc start`. `hc logs` shows what the cameras are doing. `hc help`
+   lists the other commands. Logs are in `data\logs`, photos in `data\photos`,
+   backups in `data\backups`. Redis is not used on Windows: the dashboard
+   reads live numbers from PostgreSQL.
+
+### Ubuntu
+
+1. If the machine has an NVIDIA card, install the driver, reboot, and check
+   that `nvidia-smi` lists it. Skip this step for a CPU-only test.
+2. Get the code and run the setup script. It installs PostgreSQL, Redis, the
+   app in `/opt/headcounter`, and services that start at boot. It prints the
+   dashboard password.
+
+   ```bash
+   git clone https://github.com/niyolalmeida/headcounter.git
+   cd headcounter
+   sudo bash scripts/setup_ubuntu.sh
+   ```
+
+3. Open `http://<this-computer>:8000` and sign in (`admin` and the printed
+   password). The first start stores that password as a hash. Later sign-ins
+   use the database.
+4. Add a banquet and its cameras, create an event, then start counting:
+
+   ```bash
+   sudo systemctl start headcounter-processor
+   journalctl -u headcounter-processor -f
+   ```
+
+   To stop counting after the event: `sudo systemctl stop headcounter-processor`.
+
+Forgot the password? On Windows run `hc reset-password`. On Ubuntu:
+
+```bash
+sudo -u headcounter /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --env /opt/headcounter/.env
+sudo systemctl restart headcounter-processor headcounter-dashboard
 ```
- CCTV cameras (RTSP)          recorded videos (testing)
-        │                               │
-        ▼                               ▼
- ┌─────────────────────────────────────────────┐
- │ ingest.py   one thread per camera,          │
- │             auto-reconnect, newest frame    │
- └─────────────────────────────────────────────┘
-        │
-        ▼
- ┌─────────────────────────────────────────────┐
- │ models.py   YOLO11 person detection         │
- │             ByteTrack (follows each person  │
- │             within one camera)              │
- │             OSNet body/clothing re-ID       │
- │             (colour fallback), no faces     │
- └─────────────────────────────────────────────┘
-        │
-        ▼
- ┌─────────────────────────────────────────────┐
- │ identity.py match against known guests  ──► │ unique ID per person
- │ counting.py entry/exit line crossings ──► │ inside now
- │ photos.py   best crop per person/camera ──► │ events/<event>/People/<ID>/
- └─────────────────────────────────────────────┘
-        │                         │
-        ▼                         ▼
-   PostgreSQL                 Redis (optional, live numbers)
-   (source of truth)                │
-        │                           ▼
-        └──────────────► api.py dashboard  http://<machine>:8000
-                                    ▲
-   processor's private link         │  live boxes, events, camera health
-   (127.0.0.1:8001, token) ─────────┘  + MJPEG video of the analysed frames
+
+That updates the login and `.env`. The restart makes the camera processor's
+private link use the new password.
+
+Outfit matching is better with the OSNet weights. Setup tries to download
+them. If the file is missing, a simpler colour match is used. Details are in
+[TESTING.md](TESTING.md).
+
+### Development, from a terminal
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install torch torchvision          # pick the right command at pytorch.org
+pip install -r requirements-ml.txt
+cp .env.example .env                   # then edit: localhost for DB/Redis, DEVICE
+set -a; source .env; set +a
+python -m headcounter.pipeline          # follows the event started on the website
+uvicorn headcounter.api:app --port 8000
 ```
 
-### Events
+## Events
 
 Each wedding or function is an **event**. On the **Events** page, **Create
 Event** opens two short steps:
@@ -132,7 +171,7 @@ by the scheduler. Banquet Setup and other events are never touched.
   `cameras.yaml.imported`. Old `000001` guest IDs and folders become
   `GUEST_001`.
 
-### Live camera monitoring
+## Live cameras
 
 The dashboard has two levels (design notes: [docs/design-system.md](docs/design-system.md)):
 
@@ -220,7 +259,7 @@ Different numbers, never mixed up:
 * **Camera track** (`PERSON #104`): one person followed by ByteTrack in one
   camera's view. Local to that camera and never used as a guest ID.
 
-### Do I need to train a model?
+## Do I need to train a model?
 
 No. Everything uses pretrained models:
 
@@ -242,7 +281,7 @@ to review), so install OSNet and its weights for real events.
 Fine-tuning YOLO on footage from your own venues is optional later if you see
 missed detections (very crowded halls, unusual camera angles, low light).
 
-### How duplicates are avoided
+## How duplicates are avoided
 
 1. **A camera track is not a person.** A new track must last at least
    `MIN_TRACK_FRAMES` frames and `MIN_TRACK_SECONDS` seconds and give
@@ -300,7 +339,7 @@ The thresholds default per matcher (OSNet 0.70 / 0.55, colour 0.84 / 0.72);
 set `REID_MATCH_THRESHOLD` / `REID_NEW_THRESHOLD` in `.env` to override.
 Higher means stricter: fewer wrong merges, more reviews.
 
-### Entries and exits
+## Entries and exits
 
 * An ENTRY or EXIT camera has a line; crossing it counts only after the person's feet
   are clearly on the other side for `CROSSING_CONFIRM_FRAMES` frames in a
@@ -318,7 +357,7 @@ Higher means stricter: fewer wrong merges, more reviews.
 * Appearing on a camera is not an entry. Being seen on an inside camera
   marks a guest as inside, but adds no entry.
 
-### People folders
+## People folders
 
 ```
 data/events/<Event ID>/People/GUEST_001/photos/G-0001_ENTRY_01.jpg
@@ -370,82 +409,6 @@ data/events/<Event ID>/People/GUEST_001/photos/G-0001_ENTRY_01.jpg
   down cleanly in a long one.
 * SSD storage: budget roughly 50–100 KB per photo × guests × cameras. 1,000
   guests × 4 cameras ≈ 400 MB per event.
-
----
-
-## Install on Windows
-
-1. Update the graphics driver (NVIDIA from nvidia.com, AMD from amd.com:
-   "AMD Software: Adrenalin Edition").
-2. Put the code in `C:\headcounter` (Code → Download ZIP on GitHub, or `git clone`).
-3. Double-click **`setup-windows.cmd`**. It asks which graphics card to use
-   (NVIDIA, AMD/Intel, or CPU only, with yours detected as the default), installs Python 3.11 and
-   PostgreSQL 16 (via winget), the Python packages and AI models, creates
-   the database and `.env`, and registers scheduled tasks that start the
-   app at boot and restart it if it stops. It prints the dashboard password.
-4. In a command window in that folder, use the `hc` commands:
-   `hc check-camera "rtsp://..."`, `hc start`, `hc logs`, `hc stop`, `hc help`.
-5. Dashboard: http://localhost:8000
-
-Logs are in `data\logs`, photos in `data\photos`, backups in `data\backups`.
-Redis isn't used on Windows: the dashboard reads the live numbers from
-PostgreSQL (updated every few seconds).
-
-## Install on Ubuntu (without Docker)
-
-1. **Install the NVIDIA driver** (skip on CPU-only test machines):
-   ```bash
-   sudo ubuntu-drivers install
-   sudo reboot
-   nvidia-smi          # should list your GPU
-   ```
-2. **Get the code and run the setup script:**
-   ```bash
-   git clone https://github.com/niyolalmeida/headcounter.git
-   cd headcounter
-   sudo bash scripts/setup_ubuntu.sh
-   ```
-   This installs PostgreSQL 16, Redis, Python packages and the
-   pretrained models, creates the database, copies the app to
-   `/opt/headcounter`, and installs services that start at boot. It prints
-   the dashboard password at the end (also saved in `/opt/headcounter/.env`).
-3. **Download the OSNet outfit weights** (one time; the torchreid package is not needed). Open the
-   [torchreid model zoo](https://kaiyangzhou.github.io/deep-person-reid/MODEL_ZOO),
-   under "Same-domain ReID" / MSMT17 download **osnet_x1_0**, and save it as
-   `/opt/headcounter/models/osnet_x1_0_msmt17.pth`. Without it, a simpler
-   colour-based outfit match is used.
-4. **For each event**, open the dashboard, click **All events** →
-   **Create new event**, enter the name and host, then **Add camera**
-   for each camera (name, RTSP link, role, **Test connection**, drag the line
-   for ENTRY/EXIT, Save) and press **Start event**. Nothing to edit in
-   `.env` and no restart.
-5. Open the dashboard: `http://<machine-ip>:8000` and sign in on the login
-   page (`admin` and the printed password). The first start stores that
-   password as a hash; later sign-ins use the database, not the file. Forgot
-   it? Run
-   `sudo -u headcounter /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --env /opt/headcounter/.env`
-   (updates the login and `.env`) and restart both services so the camera
-   processor's private link matches.
-
-Useful commands:
-
-```bash
-journalctl -u headcounter-processor -f      # live logs
-sudo systemctl status headcounter-processor
-sudo systemctl stop headcounter-processor   # stop counting after the event
-```
-
-### Running from a terminal (development)
-
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install torch torchvision          # pick the right command at pytorch.org
-pip install -r requirements-ml.txt
-cp .env.example .env                   # then edit: localhost for DB/Redis, DEVICE
-set -a; source .env; set +a
-python -m headcounter.pipeline          # follows the event started on the website
-uvicorn headcounter.api:app --port 8000
-```
 
 ---
 

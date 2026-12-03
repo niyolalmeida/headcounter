@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Headcounter architecture</title>
+<style>
+@font-face { font-family: "Mona Sans"; src: url("../headcounter/static/fonts/mona-sans.woff2") format("woff2"); font-weight: 200 900; font-stretch: 75% 125%; }
+@font-face { font-family: "Geist"; src: url("../headcounter/static/fonts/geist.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Geist Mono"; src: url("../headcounter/static/fonts/geist-mono.woff2") format("woff2"); font-weight: 100 900; }
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 1480px; height: 820px; overflow: hidden; background: #F3EEE4; }
+body {
+  font-family: "Geist", ui-sans-serif, system-ui, sans-serif;
+  color: #1F2328;
+  padding: 52px 56px 44px;
+}
+.kicker {
+  font-family: "Mona Sans", "Geist", sans-serif;
+  font-weight: 650;
+  font-size: 13px;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: #1F5785;
+}
+h1 {
+  margin: 8px 0 0;
+  font-family: "Mona Sans", "Geist", sans-serif;
+  font-weight: 640;
+  font-size: 40px;
+  letter-spacing: -.03em;
+  line-height: 1.05;
+}
+.lede { margin: 12px 0 0; max-width: 760px; color: #4D535B; font-size: 18px; line-height: 1.45; }
+.flow {
+  margin-top: 40px;
+  display: grid;
+  grid-template-columns: 1fr 36px 1fr 36px 1fr 36px 1fr;
+  align-items: stretch;
+}
+.card {
+  background: #fff;
+  border: 1px solid #E8E2D7;
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgb(31 35 40 / 5%), 0 18px 36px -22px rgb(31 35 40 / 28%);
+  padding: 22px 22px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 430px;
+}
+.num {
+  width: 32px; height: 32px; border-radius: 8px;
+  background: #A3CBEC; color: #1F2328;
+  display: grid; place-items: center;
+  font-family: "Mona Sans", sans-serif;
+  font-weight: 680; font-size: 16px;
+}
+h2 {
+  margin: 0;
+  font-family: "Mona Sans", sans-serif;
+  font-weight: 650;
+  font-size: 26px;
+  letter-spacing: -.02em;
+}
+.job { margin: 0; color: #4D535B; font-size: 16px; line-height: 1.4; }
+ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+li {
+  display: grid;
+  grid-template-columns: 8px 1fr;
+  gap: 10px;
+  align-items: start;
+  font-size: 15.5px;
+  line-height: 1.35;
+}
+li i {
+  width: 8px; height: 8px; margin-top: 6px; border-radius: 50%;
+  background: #A3CBEC; display: block;
+}
+.code {
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid #E8E2D7;
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 12.5px;
+  color: #686D75;
+  line-height: 1.45;
+}
+.arrow { display: grid; place-items: center; color: #1F5785; }
+.arrow svg { width: 22px; height: 22px; }
+.foot {
+  margin-top: 22px;
+  color: #4D535B;
+  font-size: 15px;
+  line-height: 1.45;
+}
+</style>
+</head>
+<body>
+  <div class="kicker">Architecture</div>
+  <h1>From the camera to one guest number</h1>
+  <p class="lede">The same person keeps one number for the whole event, on every camera. The browser never opens a camera.</p>
+  <div class="flow">
+    <section class="card">
+      <div class="num">1</div>
+      <div>
+        <h2>Cameras</h2>
+        <p class="job">The venue’s own CCTV, or a recording when you are testing.</p>
+      </div>
+      <ul>
+        <li><i></i><span>Entry door, exit door, hall or buffet</span></li>
+        <li><i></i><span>RTSP link stays on this computer</span></li>
+        <li><i></i><span>A dropped camera reconnects by itself</span></li>
+      </ul>
+      <div class="code">ingest.py</div>
+    </section>
+    <div class="arrow" aria-hidden="true"><svg viewBox="0 0 22 22" fill="none"><path d="M4 11h12M12 6l5 5-5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+    <section class="card">
+      <div class="num">2</div>
+      <div>
+        <h2>Processor</h2>
+        <p class="job">One program on this PC. It watches every live event.</p>
+      </div>
+      <ul>
+        <li><i></i><span>Find people, and follow each one in that view</span></li>
+        <li><i></i><span>Match body and clothes. No face recognition</span></li>
+        <li><i></i><span>Count a crossing of the entry or exit line</span></li>
+        <li><i></i><span>Unsure matches wait for review, and are not counted</span></li>
+      </ul>
+      <div class="code">pipeline.py</div>
+    </section>
+    <div class="arrow" aria-hidden="true"><svg viewBox="0 0 22 22" fill="none"><path d="M4 11h12M12 6l5 5-5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+    <section class="card">
+      <div class="num">3</div>
+      <div>
+        <h2>Records</h2>
+        <p class="job">Saved as they happen, so a restart continues.</p>
+      </div>
+      <ul>
+        <li><i></i><span>PostgreSQL: events, banquets, cameras, guests, counts, logins</span></li>
+        <li><i></i><span>A folder of photos per guest</span></li>
+        <li><i></i><span>Redis is an optional cache, not the record</span></li>
+      </ul>
+      <div class="code">PostgreSQL · guest folders</div>
+    </section>
+    <div class="arrow" aria-hidden="true"><svg viewBox="0 0 22 22" fill="none"><path d="M4 11h12M12 6l5 5-5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+    <section class="card">
+      <div class="num">4</div>
+      <div>
+        <h2>Dashboard</h2>
+        <p class="job">A website on this computer, port 8000.</p>
+      </div>
+      <ul>
+        <li><i></i><span>Sign in on the login page</span></li>
+        <li><i></i><span>Events, Banquet Setup, Settings</span></li>
+        <li><i></i><span>Live video comes from the processor on a private link</span></li>
+      </ul>
+      <div class="code">api.py · 127.0.0.1:8001</div>
+    </section>
+  </div>
+  <p class="foot">Several events can run at once, one per banquet. Two events never open the same physical camera.</p>
+</body>
+</html>
