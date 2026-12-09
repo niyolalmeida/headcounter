@@ -382,7 +382,7 @@ data/events/<Event ID>/People/GUEST_001/photos/G-0001_ENTRY_01.jpg
    (NVIDIA, AMD/Intel, or CPU only, with yours detected as the default), installs Python 3.11 and
    PostgreSQL 16 (via winget), the Python packages and AI models, creates
    the database and `.env`, and registers scheduled tasks that start the
-   app at boot and restart it if it stops. It prints the dashboard password.
+   app at boot and restart it if it stops. The dashboard login is `admin` / `admin`.
 4. In a command window in that folder, use the `hc` commands:
    `hc check-camera "rtsp://..."`, `hc start`, `hc logs`, `hc stop`, `hc help`.
 5. Dashboard: http://localhost:8000
@@ -407,8 +407,8 @@ PostgreSQL (updated every few seconds).
    ```
    This installs PostgreSQL 16, Redis, Python packages and the
    pretrained models, creates the database, copies the app to
-   `/opt/headcounter`, and installs services that start at boot. It prints
-   the dashboard password at the end (also saved in `/opt/headcounter/.env`).
+   `/opt/headcounter`, and installs services that start at boot. The
+   dashboard login is `admin` / `admin` (saved in `/opt/headcounter/.env`).
 3. **Download the OSNet outfit weights** (one time; the torchreid package is not needed). Open the
    [torchreid model zoo](https://kaiyangzhou.github.io/deep-person-reid/MODEL_ZOO),
    under "Same-domain ReID" / MSMT17 download **osnet_x1_0**, and save it as
@@ -420,10 +420,10 @@ PostgreSQL (updated every few seconds).
    for ENTRY/EXIT, Save) and press **Start event**. Nothing to edit in
    `.env` and no restart.
 5. Open the dashboard: `http://<machine-ip>:8000` and sign in on the login
-   page (`admin` and the printed password). The first start stores that
-   password as a hash; later sign-ins use the database, not the file. Forgot
-   it? Run
-   `sudo -u headcounter /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --env /opt/headcounter/.env`
+   page (`admin` / `admin`). The first start stores that password as a hash;
+   later sign-ins use the database, not the file. An existing `.env` password
+   is left as it is. To set the password back to `admin`, run
+   `sudo -u headcounter /opt/headcounter/.venv/bin/python -m headcounter.admin reset-password --default --env /opt/headcounter/.env`
    (updates the login and `.env`) and restart both services so the camera
    processor's private link matches.
 

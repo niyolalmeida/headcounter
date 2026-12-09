@@ -1,12 +1,14 @@
 """Small admin commands that work the same on Windows and Ubuntu.
 
-    python -m headcounter.admin reset-password [--password NEW] [--env .env] [--restart]
+    python -m headcounter.admin reset-password [--password NEW] [--default] [--env .env] [--restart]
 
 Sets DASHBOARD_PASSWORD in the .env file, and the same password on the admin
-account in the database when DATABASE_URL is in that file. Sign-in uses the
-database. The processor and the dashboard both derive their private link
-token from the .env password, so both must be restarted afterwards
-(--restart does it on Ubuntu; on Windows `hc reset-password` restarts them).
+account in the database when DATABASE_URL is in that file. With no
+--password, a new password is generated. --default sets it back to admin
+(the fresh-install login). Sign-in uses the database. The processor and the
+dashboard both derive their private link token from the .env password, so
+both must be restarted afterwards (--restart does it on Ubuntu; on Windows
+`hc reset-password` restarts them).
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from .config import DEFAULT_DASHBOARD_PASSWORD, DEFAULT_DASHBOARD_USER
 
 SERVICES = ("headcounter-dashboard", "headcounter-processor")
 
@@ -118,6 +122,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     rp = sub.add_parser("reset-password", help="set a new dashboard password")
     rp.add_argument("--password", help="the new password (default: generate one)")
+    rp.add_argument(
+        "--default",
+        action="store_true",
+        help=f'set the password back to "{DEFAULT_DASHBOARD_PASSWORD}"',
+    )
     rp.add_argument("--env", default=".env", help="path of the .env file (default: .env)")
     rp.add_argument("--restart", action="store_true", help="restart the services (Ubuntu/systemd)")
     args = parser.parse_args(argv)
@@ -127,12 +136,16 @@ def main(argv: list[str] | None = None) -> int:
         if not env.exists():
             print(f"Can't find {env.resolve()}. Run this in the Headcounter folder.", file=sys.stderr)
             return 1
-        password = args.password or new_password()
-        if len(password) < 6:
+        if args.default and args.password:
+            print("Use either --default or --password, not both.", file=sys.stderr)
+            return 1
+        password = DEFAULT_DASHBOARD_PASSWORD if args.default else (args.password or new_password())
+        # The fresh-install password is shorter than the usual minimum.
+        if password != DEFAULT_DASHBOARD_PASSWORD and len(password) < 6:
             print("Choose a password of at least 6 characters.", file=sys.stderr)
             return 1
         set_env_value(env, "DASHBOARD_PASSWORD", password)
-        user = "admin"
+        user = DEFAULT_DASHBOARD_USER
         for line in env.read_text(encoding="utf-8-sig").splitlines():
             if line.strip().startswith("DASHBOARD_USER="):
                 user = line.split("=", 1)[1].strip() or user

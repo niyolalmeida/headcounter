@@ -38,8 +38,9 @@ chown -R headcounter:headcounter "$APP" "$DATA" /var/backups/headcounter
 echo "==> Configuration"
 if [[ ! -f "$APP/.env" ]]; then
   PW="$(openssl rand -hex 16)"
-  DPW="$(openssl rand -hex 8)"
-  sed -e "s|change-me-too|$DPW|" -e "s|change-me|$PW|g" \
+  # Dashboard login stays admin / admin from .env.example. The database
+  # password is still random. An existing .env is not rewritten.
+  sed -e "s|change-me|$PW|g" \
       -e "s|@db:5432|@localhost:5432|" -e "s|redis://redis:|redis://localhost:|" \
       -e "s|PHOTO_ROOT=/data/photos|PHOTO_ROOT=$DATA/photos|" \
       -e "s|FOTOOWL_EXPORT_DIR=/data/exports/fotoowl|FOTOOWL_EXPORT_DIR=$DATA/exports/fotoowl|" \
@@ -48,7 +49,7 @@ if [[ ! -f "$APP/.env" ]]; then
       "$APP/.env.example" > "$APP/.env"
   echo "CAMERAS_FILE=$APP/config/cameras.yaml" >> "$APP/.env"
   chmod 600 "$APP/.env"; chown headcounter:headcounter "$APP/.env"
-  echo "    Dashboard login: admin / $DPW   (first start stores it; sign in at http://<this-computer>:8000/login)"
+  echo "    Dashboard login: admin / admin   (first start stores it; sign in at http://<this-computer>:8000/login)"
 fi
 # Start with no cameras: add them on the dashboard's Cameras page.
 if [[ ! -f "$APP/config/cameras.yaml" ]]; then
@@ -105,6 +106,7 @@ Setup done.
  2. Dashboard:        http://<this-machine-ip>:8000  ->  Cameras  ->  + Add camera
  3. Set EVENT_SLUG / EVENT_NAME in $APP/.env for each event.
  Forgot the password: sudo -u headcounter $APP/.venv/bin/python -m headcounter.admin reset-password --env $APP/.env
+                      (or add --default to set it back to admin)
                       then: sudo systemctl restart headcounter-processor headcounter-dashboard
                       (sign in on the login page; the command updates the stored password)
  Logs:                journalctl -u headcounter-processor -f

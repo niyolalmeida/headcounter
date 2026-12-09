@@ -99,9 +99,9 @@ Write-Host "    Using: $gpuKind (DEVICE=$device, model $yolo)" -ForegroundColor 
 
 if (-not (Test-Path $envFile)) {
     $dbPw = New-Secret 20
-    $dashPw = New-Secret 10
+    # Dashboard login stays admin / admin from .env.example. The database
+    # password is still random. An existing .env is not rewritten.
     $text = Get-Content (Join-Path $App ".env.example") -Raw
-    $text = $text -replace 'change-me-too', $dashPw
     $text = $text -replace 'change-me', $dbPw
     $text = $text -replace '@db:5432', '@localhost:5432'
     $text = $text -replace '(?m)^REDIS_URL=.*$', 'REDIS_URL='
@@ -113,7 +113,7 @@ if (-not (Test-Path $envFile)) {
     $text = $text -replace '(?m)^MODELS_DIR=.*$', "MODELS_DIR=$App\models"
     $text += "`r`nCAMERAS_FILE=$App\config\cameras.yaml`r`nBACKUP_DIR=$dataDir\backups`r`nPOSTGRES_ADMIN_PASSWORD=$pgAdminPw`r`n"
     Set-Content -Path $envFile -Value $text -Encoding UTF8
-    Write-Host "    Dashboard login: admin / $dashPw   (saved in .env)" -ForegroundColor Yellow
+    Write-Host "    Dashboard login: admin / admin   (saved in .env)" -ForegroundColor Yellow
 } else {
     # Re-running setup: apply the graphics card choice to the existing settings.
     $text = Get-Content $envFile -Raw

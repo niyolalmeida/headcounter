@@ -33,7 +33,7 @@ De-duplicated guest headcount from venue CCTV for wedding caterers. See README.m
 - Dashboard: `uvicorn headcounter.api:app --port 8000`
 - Browser checks (need running processor + dashboard + cameras): `HC_PASSWORD=.. HC_SOURCES=a,b,c node tests/frontend/journey_check.js` (whole journey, starts a test event), `HC_PASSWORD=.. HC_SOURCE=.. node tests/frontend/cameras_check.js` (a banquet's cameras in Banquet Setup)
 - Cross-camera re-ID test (one person ENTRY->...->EXIT, PASS/FAIL report in data/reid_tests/): `python -m headcounter.reid_test [--event SLUG] [--steps a,b,c,d] [--record]` or `--videos entry=..mp4 hall=.. buffet=.. exit=..` (`hc reid-test` on Windows); results go to a new stopped "Re-ID test" event, `--no-db` keeps them out of PostgreSQL.
-- Reset dashboard password: `python -m headcounter.admin reset-password [--password X] [--env .env]` (updates the users table when DATABASE_URL is in that file, and `.env` for the processor link). Sign-in is the login page and an `hc_session` cookie, not HTTP Basic.
+- Reset dashboard password: `python -m headcounter.admin reset-password [--password X] [--default] [--env .env]` (`--default` sets it back to `admin`; updates the users table when DATABASE_URL is in that file, and `.env` for the processor link). A new `.env` uses `DASHBOARD_USER=admin` and `DASHBOARD_PASSWORD=admin`. Sign-in is the login page and an `hc_session` cookie, not HTTP Basic.
 
 ## Rules
 - Store no personal data beyond photo crops and embeddings (no names/contacts).

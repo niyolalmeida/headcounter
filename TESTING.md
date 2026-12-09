@@ -17,8 +17,8 @@ Windows steps first. Ubuntu steps are at the end.
    for NVIDIA. Your card is detected and suggested, so you can usually just
    press Enter.
    It installs Python, PostgreSQL and the AI models, and sets the app to
-   start by itself when the PC boots. At the end it prints the **dashboard
-   password**: write it down (it's also in `C:\headcounter\.env`).
+   start by itself when the PC boots. The dashboard login is **admin** /
+   **admin** (also in `C:\headcounter\.env`).
 
 ### 2. Open a command window in the folder
 
@@ -39,7 +39,7 @@ settings, password, guests and photos, and installs what the new version needs.
 
 On the same PC open **http://localhost:8000**. From a phone on the same
 Wi-Fi: `http://<PC-IP>:8000` (find the IP with `ipconfig`, the
-"IPv4 Address" line). Login: `admin` and the password from step 1.
+"IPv4 Address" line). Login: `admin` / `admin`.
 Lost the password? See "Forgot the dashboard password" below.
 
 ### 4. Create the event and connect your cameras
@@ -119,6 +119,7 @@ In the PowerShell window in `C:\headcounter`:
 
 It prints a new password (user name `admin`), stores it for the login page, and restarts Headcounter.
 Sign in at http://localhost:8000. To choose your own: `.\hc reset-password MyNewPassword`.
+To put the password back to `admin`: `.\hc reset-password --default`.
 
 ### 7. People folders and the review queue
 
