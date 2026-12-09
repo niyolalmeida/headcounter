@@ -58,6 +58,43 @@ def test_first_admin_is_created_once_and_later_env_password_is_ignored():
 
 
 @needs_db
+def test_login_page_accepts_admin_admin(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", URL)
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("DASHBOARD_USER", "admin")
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "admin")
+    monkeypatch.setenv("HC_SCHEDULER", "off")
+    monkeypatch.setenv("PHOTO_ROOT", str(tmp_path / "photos"))
+    monkeypatch.setenv("EVENT_SLUG", "auth-unused")
+    monkeypatch.delenv("EVENTS_ROOT", raising=False)
+    import headcounter.api as api
+
+    importlib.reload(api)
+    from fastapi.testclient import TestClient
+
+    db = api.db()
+    db.apply_schema()
+    api.ensure_admin(db, "admin", "admin")
+    set_password(db, "admin", "admin", role="admin", rounds=4)
+    # A later .env password does not replace an account that already exists.
+    assert api.ensure_admin(db, "admin", "something-else") is False
+
+    client = TestClient(api.app)
+    ok = client.post("/login", data={"username": "admin", "password": "admin"}, follow_redirects=False)
+    assert ok.status_code == 303 and ok.headers["location"] == "/"
+    assert client.get("/api/settings").status_code == 200
+    client.post("/logout")
+
+    other = TestClient(api.app)
+    rejected = other.post(
+        "/login", data={"username": "admin", "password": "something-else"}, follow_redirects=False
+    )
+    assert rejected.status_code == 401
+    kept = other.post("/login", data={"username": "admin", "password": "admin"}, follow_redirects=False)
+    assert kept.status_code == 303
+
+
+@needs_db
 def test_session_cookie_login_logout_and_same_access_for_both_roles(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", URL)
     monkeypatch.setenv("REDIS_URL", "")

@@ -204,3 +204,42 @@ def test_reset_password_rewrites_only_that_line(tmp_path, capsys):
     assert main(["reset-password", "--env", str(env)]) == 0
     assert "DASHBOARD_PASSWORD=new-pass-1" not in env.read_text()
     assert main(["reset-password", "--env", str(tmp_path / "missing.env")]) == 1
+
+
+def test_reset_password_default_sets_admin_and_leaves_other_lines(tmp_path, capsys):
+    from headcounter.admin import main
+
+    env = tmp_path / ".env"
+    env.write_text("DASHBOARD_USER=admin\nDASHBOARD_PASSWORD=venue-secret\nDEVICE=cpu\n", encoding="utf-8")
+    assert main(["reset-password", "--env", str(env), "--password", "short"]) == 1
+    assert "DASHBOARD_PASSWORD=venue-secret" in env.read_text()
+    assert main(["reset-password", "--env", str(env), "--default", "--password", "another-1"]) == 1
+    assert "DASHBOARD_PASSWORD=venue-secret" in env.read_text()
+    assert main(["reset-password", "--env", str(env), "--default"]) == 0
+    text = env.read_text(encoding="utf-8")
+    assert text == "DASHBOARD_USER=admin\nDASHBOARD_PASSWORD=admin\nDEVICE=cpu\n"
+    assert "Password:  admin" in capsys.readouterr().out
+    assert main(["reset-password", "--env", str(env), "--password", "admin"]) == 0
+    assert "DASHBOARD_PASSWORD=admin" in env.read_text(encoding="utf-8")
+
+
+def test_fresh_env_defaults_to_admin_and_setup_does_not_replace_it(monkeypatch):
+    from pathlib import Path
+
+    from headcounter.config import Settings
+
+    example = Path(".env.example").read_text(encoding="utf-8")
+    assert "DASHBOARD_USER=admin\n" in example
+    assert "DASHBOARD_PASSWORD=admin\n" in example
+    ubuntu = Path("scripts/setup_ubuntu.sh").read_text(encoding="utf-8")
+    windows = Path("scripts/windows/setup_windows.ps1").read_text(encoding="utf-8")
+    assert "change-me-too" not in ubuntu and "change-me-too" not in windows
+    assert "Dashboard login: admin / admin" in ubuntu
+    assert "Dashboard login: admin / admin" in windows
+    assert 'if [[ ! -f "$APP/.env" ]]' in ubuntu
+    assert "if (-not (Test-Path $envFile))" in windows
+    monkeypatch.delenv("DASHBOARD_USER", raising=False)
+    monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
+    settings = Settings()
+    assert settings.dashboard_user == "admin"
+    assert settings.dashboard_password == "admin"

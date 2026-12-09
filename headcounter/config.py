@@ -46,6 +46,12 @@ def _env_int(name: str, default: int) -> int:
     return int(os.environ.get(name, default))
 
 
+# Written into a new .env by the setup scripts (.env.example). Used only to
+# create the first admin while the users table is empty.
+DEFAULT_DASHBOARD_USER = "admin"
+DEFAULT_DASHBOARD_PASSWORD = "admin"
+
+
 @dataclass
 class CameraConfig:
     id: str
@@ -140,8 +146,8 @@ class Settings:
     # First admin, created once when the users table is empty. Sign-in after
     # that uses the users table. The password is still part of the private
     # link between the dashboard and the camera processor.
-    dashboard_user: str = field(default_factory=lambda: _env("DASHBOARD_USER", "admin"))
-    dashboard_password: str = field(default_factory=lambda: _env("DASHBOARD_PASSWORD", ""))
+    dashboard_user: str = field(default_factory=lambda: _env("DASHBOARD_USER", DEFAULT_DASHBOARD_USER))
+    dashboard_password: str = field(default_factory=lambda: _env("DASHBOARD_PASSWORD", DEFAULT_DASHBOARD_PASSWORD))
 
     fotoowl_export_dir: str = field(default_factory=lambda: _env("FOTOOWL_EXPORT_DIR", "data/exports/fotoowl"))
     fotoowl_webhook_url: str = field(default_factory=lambda: _env("FOTOOWL_WEBHOOK_URL", ""))

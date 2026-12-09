@@ -90,7 +90,8 @@ switch ($Command) {
     "reset-password" {
         # The processor and dashboard derive their private link from this
         # password, so both are restarted.
-        if ($Rest) { & $py -m headcounter.admin reset-password --password $Rest[0] }
+        if ($Rest -and $Rest[0] -eq "--default") { & $py -m headcounter.admin reset-password --default }
+        elseif ($Rest) { & $py -m headcounter.admin reset-password --password $Rest[0] }
         else { & $py -m headcounter.admin reset-password }
         if ($LASTEXITCODE -ne 0) { exit 1 }
         # Keep .env readable only by administrators and SYSTEM (it holds passwords).
@@ -116,6 +117,7 @@ Headcounter commands (run in the headcounter folder):
   hc reid-test                   cross-camera test: one person walks ENTRY -> HALL -> BUFFET -> EXIT
                                  (options: --steps "Entrance,Hall,Buffet,Exit"  --record  --no-db)
   hc reset-password              forgot the dashboard password? prints a new one and updates the login page
+  hc reset-password --default    set the password back to admin
   hc cleanup                     delete photos older than RETENTION_DAYS now
   hc backup                      back up the database now
 Dashboard: http://localhost:8000
